@@ -54,6 +54,42 @@ def _get_section_end_line(section, file_path: Path, file_handler: FileSystemHand
         return section.source_location.line
 
 
+def read_section(section: Section, file_handler: FileSystemHandler) -> dict:
+    """Read the content of a section from its source file.
+
+    Args:
+        section: The section to read.
+        file_handler: File system handler for I/O.
+
+    Returns:
+        Dictionary with path, title, content, location (file, start_line,
+        end_line) and format ('asciidoc' or 'markdown').
+
+    Raises:
+        FileReadError: If the source file cannot be read.
+    """
+    file_path = section.source_location.file
+    lines = file_handler.read_file(file_path).splitlines()
+
+    start_line = section.source_location.line
+    end_line = section.source_location.end_line
+    if end_line is None:
+        end_line = len(lines)
+
+    is_asciidoc = file_path.suffix.lower() in ASCIIDOC_SUFFIXES
+    return {
+        "path": section.path,
+        "title": section.title,
+        "content": "\n".join(lines[start_line - 1 : end_line]),
+        "location": {
+            "file": str(file_path),
+            "start_line": start_line,
+            "end_line": end_line,
+        },
+        "format": "asciidoc" if is_asciidoc else "markdown",
+    }
+
+
 def update_section(
     index: StructureIndex,
     file_handler: FileSystemHandler,

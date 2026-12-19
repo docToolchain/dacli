@@ -36,6 +36,9 @@ from dacli.services import (
     insert_content as service_insert_content,
 )
 from dacli.services import (
+    read_section as service_read_section,
+)
+from dacli.services import (
     update_section as service_update_section,
 )
 from dacli.services import (
@@ -211,31 +214,7 @@ def create_mcp_server(
 
         # Read actual content from file
         try:
-            file_content = file_handler.read_file(section.source_location.file)
-            lines = file_content.splitlines()
-
-            start_line = section.source_location.line - 1  # Convert to 0-based
-            end_line = section.source_location.end_line
-            if end_line is None:
-                end_line = len(lines)
-
-            content = "\n".join(lines[start_line:end_line])
-
-            # Determine format
-            file_ext = section.source_location.file.suffix.lower()
-            doc_format = "asciidoc" if file_ext in (".adoc", ".asciidoc") else "markdown"
-
-            return {
-                "path": section.path,
-                "title": section.title,
-                "content": content,
-                "location": {
-                    "file": str(section.source_location.file),
-                    "start_line": section.source_location.line,
-                    "end_line": end_line,
-                },
-                "format": doc_format,
-            }
+            return service_read_section(section, file_handler)
         except FileReadError as e:
             return {"error": f"Failed to read section content: {e}"}
 

@@ -38,6 +38,9 @@ from dacli.services import (
     insert_content as service_insert_content,
 )
 from dacli.services import (
+    read_section as service_read_section,
+)
+from dacli.services import (
     update_section as service_update_section,
 )
 from dacli.services import (
@@ -431,30 +434,7 @@ def section(ctx: CliContext, path: str):
         sys.exit(EXIT_PATH_NOT_FOUND)
 
     try:
-        file_content = ctx.file_handler.read_file(section_obj.source_location.file)
-        lines = file_content.splitlines()
-
-        start_line = section_obj.source_location.line - 1
-        end_line = section_obj.source_location.end_line
-        if end_line is None:
-            end_line = len(lines)
-
-        content = "\n".join(lines[start_line:end_line])
-
-        file_ext = section_obj.source_location.file.suffix.lower()
-        doc_format = "asciidoc" if file_ext in (".adoc", ".asciidoc") else "markdown"
-
-        result = {
-            "path": section_obj.path,
-            "title": section_obj.title,
-            "content": content,
-            "location": {
-                "file": str(section_obj.source_location.file),
-                "start_line": section_obj.source_location.line,
-                "end_line": end_line,
-            },
-            "format": doc_format,
-        }
+        result = service_read_section(section_obj, ctx.file_handler)
         click.echo(format_output(ctx, result))
     except FileReadError as e:
         click.echo(format_output(ctx, {"error": f"Failed to read section: {e}"}))
