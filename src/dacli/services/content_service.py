@@ -54,6 +54,39 @@ def _get_section_end_line(section, file_path: Path, file_handler: FileSystemHand
         return section.source_location.line
 
 
+def compute_section_hash(section: Section, file_handler: FileSystemHandler) -> str:
+    """Compute the hash of a section for optimistic locking.
+
+    This is the hash that update_section and insert_content compare with
+    expected_hash. Read operations return it so that a client can read,
+    modify and write without a conflicting change going unnoticed (Issue #299).
+
+    Args:
+        section: The section to hash.
+        file_handler: File system handler for I/O.
+
+    Returns:
+        Hash of the section's lines as they are in the file now.
+
+    Raises:
+        FileReadError: If the source file cannot be read.
+    """
+    file_path = section.source_location.file
+    lines = file_handler.read_file(file_path).splitlines(keepends=True)
+    start_line = section.source_location.line
+    end_line = _get_section_end_line(section, file_path, file_handler)
+    return compute_hash("".join(lines[start_line - 1 : end_line]))
+
+
+def _hash_conflict(expected_hash: str, current_hash: str) -> dict:
+    """Build the error result for a failed optimistic-locking check."""
+    return {
+        "success": False,
+        "error": f"Hash conflict: expected '{expected_hash}', but current is '{current_hash}'",
+        "current_hash": current_hash,
+    }
+
+
 def read_section(section: Section, file_handler: FileSystemHandler) -> dict:
     """Read the content of a section from its source file.
 
@@ -63,7 +96,8 @@ def read_section(section: Section, file_handler: FileSystemHandler) -> dict:
 
     Returns:
         Dictionary with path, title, content, location (file, start_line,
-        end_line) and format ('asciidoc' or 'markdown').
+        end_line), format ('asciidoc' or 'markdown') and hash (the section
+        hash to pass as expected_hash, Issue #299).
 
     Raises:
         FileReadError: If the source file cannot be read.
@@ -87,6 +121,7 @@ def read_section(section: Section, file_handler: FileSystemHandler) -> dict:
             "end_line": end_line,
         },
         "format": "asciidoc" if is_asciidoc else "markdown",
+        "hash": compute_section_hash(section, file_handler),
     }
 
 
@@ -113,8 +148,9 @@ def update_section(
         - success: True if update succeeded
         - path: The normalized section path
         - location: dict with file and line
-        - previous_hash: Hash before update
-        - new_hash: Hash after update
+        - previous_hash: Hash of the section before update
+        - new_hash: Hash of the section after update
+        - hash_scope: "section" (both hashes can be used as expected_hash)
 
         Or error dict if failed:
         - success: False
@@ -131,24 +167,15 @@ def update_section(
     start_line = section.source_location.line
     end_line = _get_section_end_line(section, file_path, file_handler)
 
-    # Read current content and compute hash for optimistic locking
+    # Compute hash of the current content for optimistic locking
     try:
-        file_content = file_handler.read_file(file_path)
-        lines = file_content.splitlines(keepends=True)
-        current_content = "".join(lines[start_line - 1 : end_line])
-        previous_hash = compute_hash(current_content)
+        previous_hash = compute_section_hash(section, file_handler)
     except FileReadError:
         previous_hash = ""
 
     # Check for conflict if expected_hash is provided
     if expected_hash is not None and expected_hash != previous_hash:
-        return {
-            "success": False,
-            "error": (
-                f"Hash conflict: expected '{expected_hash}', but current is '{previous_hash}'"
-            ),
-            "current_hash": previous_hash,
-        }
+        return _hash_conflict(expected_hash, previous_hash)
 
     # Prepare content
     new_content = content
@@ -246,6 +273,7 @@ def update_section(
             },
             "previous_hash": previous_hash,
             "new_hash": new_hash,
+            "hash_scope": "section",
         }
     except FileWriteError as e:
         return {"success": False, "error": str(e)}
@@ -343,6 +371,7 @@ def insert_content(
     path: str,
     position: str,
     content: str,
+    expected_hash: str | None = None,
 ) -> dict:
     """Insert content relative to a section.
 
@@ -353,6 +382,8 @@ def insert_content(
         position: 'before' (above the section heading), 'after' or 'append'
                   (below the section and all its child sections).
         content: Content to insert.
+        expected_hash: Optional hash of the reference section for optimistic
+                       locking, as returned by read_section (Issue #299).
 
     Returns:
         Dictionary with:
@@ -360,10 +391,13 @@ def insert_content(
         - inserted_at: dict with file and line of the first inserted content line
         - previous_hash: Hash of the file before the insert
         - new_hash: Hash of the file after the insert
+        - hash_scope: "file" (these hashes cover the whole file and cannot
+          be used as expected_hash)
 
         Or error dict if failed:
         - success: False
         - error: Error message
+        - current_hash: (optional) Current section hash if conflict
     """
     if position not in INSERT_POSITIONS:
         return {
@@ -379,6 +413,11 @@ def insert_content(
     file_path = section.source_location.file
 
     try:
+        if expected_hash is not None:
+            current_hash = compute_section_hash(section, file_handler)
+            if expected_hash != current_hash:
+                return _hash_conflict(expected_hash, current_hash)
+
         file_content = file_handler.read_file(file_path)
         lines = file_content.splitlines(keepends=True)
 
@@ -400,4 +439,5 @@ def insert_content(
         "inserted_at": {"file": str(file_path), "line": first_content_line},
         "previous_hash": compute_hash(file_content),
         "new_hash": compute_hash(new_file_content),
+        "hash_scope": "file",
     }

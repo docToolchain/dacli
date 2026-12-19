@@ -667,21 +667,26 @@ def validate(ctx: CliContext):
 @click.argument("path")
 @click.option("--content", required=True, help="New section content")
 @click.option("--no-preserve-title", is_flag=True, help="Don't preserve original title")
-@click.option("--expected-hash", default=None, help="Hash for optimistic locking")
+@click.option(
+    "--expected-hash",
+    default=None,
+    help="Section hash from 'section' or 'metadata'; the update fails if the section changed",
+)
 @pass_context
 def update(
     ctx: CliContext, path: str, content: str, no_preserve_title: bool, expected_hash: str | None
 ):
-    """Update the content of a section."""
+    """Update the content of a section.
+
+    For a safe read-modify-write cycle, read the section first and pass its
+    'hash' as --expected-hash. The result's 'new_hash' is the section hash
+    after the update.
+    """
     # CLI-specific: read from stdin if "-", otherwise process escape sequences
     if content == "-":
         processed_content = sys.stdin.read()
     else:
         processed_content = _process_escape_sequences(content)
-
-    # Issue #250: Warn when content is empty/whitespace-only
-    if not processed_content.strip():
-        click.echo("Warning: Section content will be cleared.", err=True)
 
     result = service_update_section(
         index=ctx.index,
@@ -691,6 +696,12 @@ def update(
         preserve_title=not no_preserve_title,
         expected_hash=expected_hash,
     )
+
+    # Issue #250: Warn when content is empty/whitespace-only.
+    # Issue #299: Only when the section was written, not after a failed check.
+    if result.get("success", False) and not processed_content.strip():
+        click.echo("Warning: Section content will be cleared.", err=True)
+
     click.echo(format_output(ctx, result))
 
     if not result.get("success", False):
@@ -711,9 +722,19 @@ def update(
     help="Where to insert: before, after, or append",
 )
 @click.option("--content", required=True, help="Content to insert")
+@click.option(
+    "--expected-hash",
+    default=None,
+    help="Section hash from 'section' or 'metadata'; the insert fails if the section changed",
+)
 @pass_context
-def insert(ctx: CliContext, path: str, position: str, content: str):
-    """Insert content relative to a section."""
+def insert(ctx: CliContext, path: str, position: str, content: str, expected_hash: str | None):
+    """Insert content relative to a section.
+
+    A blank line separates the inserted content from the text around it.
+    The hashes in the result cover the whole file (hash_scope: file); they
+    cannot be used as --expected-hash.
+    """
     # CLI-specific: read from stdin if "-", otherwise process escape sequences
     if content == "-":
         insert_content = sys.stdin.read()
@@ -726,13 +747,17 @@ def insert(ctx: CliContext, path: str, position: str, content: str):
         path=path,
         position=position,
         content=insert_content,
+        expected_hash=expected_hash,
     )
     click.echo(format_output(ctx, result))
 
     if not result.get("success", False):
         if "not found" in result.get("error", ""):
             sys.exit(EXIT_PATH_NOT_FOUND)
-        sys.exit(EXIT_WRITE_ERROR)
+        elif "Hash conflict" in result.get("error", ""):
+            sys.exit(EXIT_ERROR)
+        else:
+            sys.exit(EXIT_WRITE_ERROR)
 
 
 if __name__ == "__main__":

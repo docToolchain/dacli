@@ -193,7 +193,10 @@ def create_mcp_server(
 
         Returns:
             Section data including 'path', 'title', 'content', 'location',
-            and 'format'. Returns dict with 'error' key if section not found.
+            'format' and 'hash'. Pass 'hash' as expected_hash to
+            update_section or insert_content to make sure the section did
+            not change in between. Returns dict with 'error' key if section
+            not found.
         """
         # The index uses paths without leading slash
         normalized_path = path.lstrip("/")
@@ -399,13 +402,15 @@ def create_mcp_server(
             preserve_title: Whether to preserve the original section title
                             (default: True). Set to False to use the title from the
                             provided content (content must then include a title).
-            expected_hash: Optional hash for optimistic locking. If provided,
+            expected_hash: Optional section hash for optimistic locking, as
+                          returned by get_section or get_metadata. If provided,
                           the update will fail if the current content hash
                           doesn't match (indicating a conflicting modification).
 
         Returns:
-            Success status with 'success', 'path', 'location', 'previous_hash',
-            and 'new_hash' for optimistic locking support.
+            Success status with 'success', 'path', 'location', 'previous_hash'
+            and 'new_hash' (section hashes; 'new_hash' can be used as
+            expected_hash for the next update) and 'hash_scope'.
         """
         refresh_before_write(path)
         result = service_update_section(
@@ -426,6 +431,7 @@ def create_mcp_server(
         path: str,
         position: str,
         content: str,
+        expected_hash: str | None = None,
     ) -> dict:
         """Insert content relative to a section.
 
@@ -441,10 +447,16 @@ def create_mcp_server(
                       child sections).
             content: Content to insert. A blank line separates it from the
                      text before and after it.
+            expected_hash: Optional hash of the reference section for
+                          optimistic locking, as returned by get_section or
+                          get_metadata. If provided, the insert will fail if
+                          the section changed.
 
         Returns:
             Success status with 'success', 'inserted_at' (file and line of
-            the first inserted line), 'previous_hash' and 'new_hash'.
+            the first inserted line), 'previous_hash' and 'new_hash'. These
+            two hashes cover the whole file ('hash_scope' is 'file'); they
+            cannot be used as expected_hash.
         """
         refresh_before_write(path)
         result = service_insert_content(
@@ -453,6 +465,7 @@ def create_mcp_server(
             path=path,
             position=position,
             content=content,
+            expected_hash=expected_hash,
         )
         # Rebuild index to reflect file changes if insert was successful
         if result.get("success", False):
@@ -475,7 +488,8 @@ def create_mcp_server(
             For project: 'path' (null), 'total_files', 'total_sections',
             'total_words', 'last_modified', 'formats'.
             For section: 'path', 'title', 'file', 'word_count',
-            'last_modified', 'subsection_count'.
+            'last_modified', 'subsection_count', 'hash' (pass it as
+            expected_hash to update_section or insert_content).
         """
         if path is None:
             return get_project_metadata(index)
