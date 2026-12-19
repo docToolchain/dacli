@@ -538,6 +538,7 @@ Examples:
   dacli search "authentication"              # Search all docs
   dacli search "API" --scope api             # Search within 'api' section
   dacli search "error" --limit 5             # Limit results
+  dacli search "R-021" --word                # Whole word: not ADR-021
   dacli --format json s "database"           # JSON output using alias
 """
 )
@@ -546,9 +547,20 @@ Examples:
 @click.option(
     "--max-results", "--limit", type=int, default=20, help="Maximum results to return (default: 20)"
 )
+@click.option(
+    "--word",
+    "whole_word",
+    is_flag=True,
+    default=False,
+    help="Match whole words only: 'R-021' finds R-021 but not ADR-021",
+)
 @pass_context
-def search(ctx: CliContext, query: str, scope: str | None, max_results: int):
-    """Search for content in the documentation."""
+def search(ctx: CliContext, query: str, scope: str | None, max_results: int, whole_word: bool):
+    """Search for content in the documentation.
+
+    Matches substrings of titles and content, ignoring case. Use --word to
+    look up an identifier such as R-021 or ADR-7 exactly.
+    """
     # Validate max_results is non-negative (Issue #249)
     if max_results < 0:
         raise click.BadParameter(
@@ -577,6 +589,7 @@ def search(ctx: CliContext, query: str, scope: str | None, max_results: int):
         scope=scope,
         case_sensitive=False,
         max_results=max_results,
+        whole_word=whole_word,
     )
     result = {
         "query": query,

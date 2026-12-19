@@ -261,17 +261,21 @@ def create_mcp_server(
         query: str,
         scope: str | None = None,
         max_results: int = 20,
+        whole_word: bool = False,
     ) -> dict:
         """Search for content in the documentation.
 
-        Use this tool to find sections matching a search query.
-        Currently searches section titles.
+        Use this tool to find sections matching a search query. It searches
+        section titles and section content for substrings, ignoring case.
 
         Args:
             query: Search query string (case-insensitive by default).
             scope: Optional path prefix to limit search scope
                    (e.g., '/architecture' to search only in that section).
             max_results: Maximum number of results to return (default: 20).
+            whole_word: Match whole words only. Set this to True when you
+                        look up an identifier: 'R-021' then finds R-021 but
+                        not ADR-021 or CR-021.
 
         Returns:
             Search results with 'query', 'results' (list of matches with
@@ -293,6 +297,7 @@ def create_mcp_server(
             scope=scope,
             case_sensitive=False,
             max_results=max_results,
+            whole_word=whole_word,
         )
 
         return {
