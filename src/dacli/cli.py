@@ -74,6 +74,33 @@ def _process_escape_sequences(content: str) -> str:
     )
 
 
+# Issue #301: One description of how --content is read, shown by insert and update
+CONTENT_HELP = (
+    "{subject}. The sequences \\n, \\t and \\r become newline, tab and carriage "
+    "return; write \\\\ for a literal backslash or pass --raw. "
+    "Use '--content -' to read the content verbatim from stdin "
+    "(best for multi-line content and code)."
+)
+RAW_HELP = "Take --content literally: do not convert \\n, \\t and \\r"
+
+
+def _resolve_content(content: str, raw: bool) -> str:
+    """Turn the --content argument into the text to write.
+
+    Args:
+        content: Value of --content. "-" means: read stdin verbatim.
+        raw: If True, do not process escape sequences (Issue #301).
+
+    Returns:
+        The content to write.
+    """
+    if content == "-":
+        return sys.stdin.read()
+    if raw:
+        return content
+    return _process_escape_sequences(content)
+
+
 # Exit codes as specified in 06_cli_specification.adoc
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -665,7 +692,8 @@ def validate(ctx: CliContext):
 
 @cli.command()
 @click.argument("path")
-@click.option("--content", required=True, help="New section content")
+@click.option("--content", required=True, help=CONTENT_HELP.format(subject="New section content"))
+@click.option("--raw", is_flag=True, default=False, help=RAW_HELP)
 @click.option("--no-preserve-title", is_flag=True, help="Don't preserve original title")
 @click.option(
     "--expected-hash",
@@ -674,7 +702,12 @@ def validate(ctx: CliContext):
 )
 @pass_context
 def update(
-    ctx: CliContext, path: str, content: str, no_preserve_title: bool, expected_hash: str | None
+    ctx: CliContext,
+    path: str,
+    content: str,
+    raw: bool,
+    no_preserve_title: bool,
+    expected_hash: str | None,
 ):
     """Update the content of a section.
 
@@ -682,11 +715,7 @@ def update(
     'hash' as --expected-hash. The result's 'new_hash' is the section hash
     after the update.
     """
-    # CLI-specific: read from stdin if "-", otherwise process escape sequences
-    if content == "-":
-        processed_content = sys.stdin.read()
-    else:
-        processed_content = _process_escape_sequences(content)
+    processed_content = _resolve_content(content, raw)
 
     result = service_update_section(
         index=ctx.index,
@@ -721,25 +750,29 @@ def update(
     type=click.Choice(["before", "after", "append"]),
     help="Where to insert: before, after, or append",
 )
-@click.option("--content", required=True, help="Content to insert")
+@click.option("--content", required=True, help=CONTENT_HELP.format(subject="Content to insert"))
+@click.option("--raw", is_flag=True, default=False, help=RAW_HELP)
 @click.option(
     "--expected-hash",
     default=None,
     help="Section hash from 'section' or 'metadata'; the insert fails if the section changed",
 )
 @pass_context
-def insert(ctx: CliContext, path: str, position: str, content: str, expected_hash: str | None):
+def insert(
+    ctx: CliContext,
+    path: str,
+    position: str,
+    content: str,
+    raw: bool,
+    expected_hash: str | None,
+):
     """Insert content relative to a section.
 
     A blank line separates the inserted content from the text around it.
     The hashes in the result cover the whole file (hash_scope: file); they
     cannot be used as --expected-hash.
     """
-    # CLI-specific: read from stdin if "-", otherwise process escape sequences
-    if content == "-":
-        insert_content = sys.stdin.read()
-    else:
-        insert_content = _process_escape_sequences(content)
+    insert_content = _resolve_content(content, raw)
 
     result = service_insert_content(
         index=ctx.index,
