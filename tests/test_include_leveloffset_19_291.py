@@ -112,6 +112,7 @@ class TestLevelOffsetOnInclude:
             ("leveloffset=abc", "== Part", 1),  # invalid value: no shift
             ("", "== Part", 1),
             ("lines=1..5,leveloffset=+1", "== Part", 2),
+            ('leveloffset="+1"', "== Part", 2),  # quoted value
         ],
     )
     def test_offset_values(self, tmp_path: Path, option: str, heading: str, expected_level: int):
@@ -182,3 +183,34 @@ class TestUpdateKeepsSourceHeadingLevel:
         )
         assert result["success"] is False
         assert "Cannot change heading level" in result["error"]
+
+
+class TestFileIncludedTwice:
+    """The same file may be included more than once (found in review)."""
+
+    @pytest.fixture
+    def docs(self, tmp_path: Path) -> Path:
+        write(
+            tmp_path,
+            "main.adoc",
+            "= Main\n\n== First\n\ninclude::chap.adoc[leveloffset=+1]\n\n"
+            "== Second\n\ninclude::chap.adoc[leveloffset=+1]\n",
+        )
+        write(tmp_path, "chap.adoc", "= Chap\n\ntext\n\n== Sub\n\nmore\n")
+        return tmp_path
+
+    def test_every_section_has_a_valid_line_range(self, docs: Path):
+        for path, section in build(docs)._path_to_section.items():
+            location = section.source_location
+            assert location.end_line >= location.line, path
+
+    @pytest.mark.parametrize("path", ["main:chap", "main:chap-2"])
+    def test_update_through_either_path_works(self, docs: Path, path: str):
+        result = update_section(
+            index=build(docs), file_handler=FileSystemHandler(), path=path, content="new"
+        )
+
+        assert result["success"] is True
+        assert (docs / "chap.adoc").read_text(encoding="utf-8") == (
+            "= Chap\n\nnew\n\n== Sub\n\nmore\n"
+        )

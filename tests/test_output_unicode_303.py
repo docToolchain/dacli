@@ -8,6 +8,8 @@ Traceability: UC-04 (search content), CLI specification (output formats).
 """
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -69,3 +71,41 @@ class TestYamlOutput:
         result = search(docs, "--format", "yaml", runner=runner)
         assert result.exit_code == 0, result.output
         assert result.stdout.isascii()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a file name that is not valid UTF-8")
+class TestUndecodableNames:
+    """A file name that is not valid UTF-8 reaches Python as a lone surrogate.
+
+    Such a character cannot be written as UTF-8. Output must fall back to an
+    escape instead of failing (found in review).
+    """
+
+    @pytest.fixture
+    def docs(self, tmp_path: Path) -> Path:
+        with open(os.fsencode(tmp_path) + b"/b\xffad.adoc", "wb") as handle:
+            handle.write(b"= Doc\n\n== A\n\ntext\n")
+        return tmp_path
+
+    @pytest.mark.parametrize("output_format", ["json", "yaml", "text"])
+    def test_structure_does_not_fail(self, docs: Path, output_format: str):
+        result = CliRunner().invoke(
+            cli, ["--docs-root", str(docs), "--format", output_format, "structure"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "ad:a" in result.stdout
+
+    def test_json_stays_parseable(self, docs: Path):
+        result = CliRunner().invoke(
+            cli, ["--docs-root", str(docs), "--format", "json", "structure"]
+        )
+        data = json.loads(result.stdout)
+        assert data["sections"][0]["path"] == "b\udcffad"
+
+    def test_query_with_lone_surrogate(self, docs: Path):
+        """In a C locale, a non-ASCII argument arrives as lone surrogates."""
+        result = CliRunner().invoke(
+            cli, ["--docs-root", str(docs), "--format", "json", "search", "\udcc3\udca4"]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["total_results"] == 0

@@ -194,3 +194,20 @@ class TestIndexFreshness:
     def test_untracked_file_counts_as_changed(self, docs: Path, tmp_path: Path):
         freshness = self.tracking(docs)
         assert freshness.file_changed(tmp_path / "unknown.adoc") is True
+
+    def test_unreadable_entry_does_not_look_stale_forever(self, docs: Path):
+        """A path that exists but cannot be read (here: a directory) has no content hash."""
+        (docs / "parts").mkdir()
+        freshness = IndexFreshness(lambda: [docs / "doc.adoc", docs / "parts"])
+        freshness.record(freshness.snapshot())
+
+        assert freshness.is_stale() is False
+        assert freshness.file_changed(docs / "parts") is True
+
+    def test_missing_include_target_is_stale_once_it_appears(self, docs: Path):
+        freshness = IndexFreshness(lambda: [docs / "doc.adoc", docs / "later.adoc"])
+        freshness.record(freshness.snapshot())
+        assert freshness.is_stale() is False
+
+        (docs / "later.adoc").write_text("== Later\n", encoding="utf-8")
+        assert freshness.is_stale() is True

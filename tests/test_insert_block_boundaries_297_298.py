@@ -128,6 +128,57 @@ class TestSectionEndsBeforeBlockMetadata:
         assert is_block_metadata_line(line) is expected
 
 
+class TestParagraphLinesAreNotMetadata:
+    """Block metadata can only start where a new block can start.
+
+    A line that continues a paragraph is text, even if it stands in brackets
+    or starts with a dot.
+    """
+
+    BIBLIOGRAPHY = "= Doc\n\n== A\n\nSee the book\n[1] Fowler, Refactoring [book]\n== B\n\ntext b\n"
+
+    @pytest.mark.parametrize(
+        "last_line", ["[1] Fowler, Refactoring [book]", ".NET is a platform", "[[b]]"]
+    )
+    def test_paragraph_line_stays_in_its_section(self, tmp_path: Path, last_line: str):
+        write_doc(tmp_path, f"= Doc\n\n== A\n\nSee the book\n{last_line}\n== B\n\ntext b\n")
+        section = build(tmp_path).get_section("doc:a")
+        assert section.source_location.end_line == 6
+
+    def test_update_replaces_the_whole_paragraph(self, tmp_path: Path):
+        doc = write_doc(tmp_path, self.BIBLIOGRAPHY)
+        result = update_section(
+            index=build(tmp_path), file_handler=FileSystemHandler(), path="doc:a", content="new"
+        )
+        assert result["success"] is True
+        assert doc.read_text(encoding="utf-8") == "= Doc\n\n== A\n\nnew\n\n== B\n\ntext b\n"
+
+    def test_insert_before_does_not_split_the_paragraph(self, tmp_path: Path):
+        doc = write_doc(tmp_path, self.BIBLIOGRAPHY)
+        result = insert(tmp_path, "doc:b", "before", "NEW")
+        assert result["success"] is True
+        assert doc.read_text(encoding="utf-8") == (
+            "= Doc\n\n== A\n\nSee the book\n[1] Fowler, Refactoring [book]\n\nNEW\n\n"
+            "== B\n\ntext b\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("above", "expected_end"),
+        [
+            ("----\ncode\n----", 7),  # closing block delimiter
+            ("|===\n|a\n|===", 7),  # closing table delimiter
+            ("ifdef::x[]\nvisible\nendif::[]", 7),  # preprocessor directive
+            ("text\n\n.Title", 6),  # blank line, then two metadata lines
+        ],
+    )
+    def test_metadata_after_a_block_boundary_belongs_to_the_heading(
+        self, tmp_path: Path, above: str, expected_end: int
+    ):
+        write_doc(tmp_path, f"= Doc\n\n== A\n\n{above}\n[[b]]\n== B\n\ntext b\n")
+        section = build(tmp_path).get_section("doc:a")
+        assert section.source_location.end_line == expected_end
+
+
 class TestInsertRespectsBlockMetadata:
     """#297: inserted content never separates block metadata from its heading."""
 
@@ -206,6 +257,13 @@ class TestInsertedContentIsABlockOfItsOwn:
         result = insert(tmp_path, "doc:a", "append", "More text.")
         line = result["inserted_at"]["line"]
         assert doc.read_text(encoding="utf-8").splitlines()[line - 1] == "More text."
+
+    def test_content_is_inserted_verbatim(self, tmp_path: Path):
+        """Only line feeds separate lines; other separator characters are content."""
+        doc = write_doc(tmp_path, PLAIN)
+        content = "x\u2028y\x0cz\x85w\n  indented last line  "
+        insert(tmp_path, "doc:a", "append", content)
+        assert doc.read_bytes().decode("utf-8") == PLAIN + "\n" + content + "\n"
 
     def test_unknown_position_is_rejected(self, tmp_path: Path):
         doc = write_doc(tmp_path, PLAIN)

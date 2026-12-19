@@ -412,7 +412,7 @@ dacli insert <PATH> --position before|after|append --content "..." [--raw] [--ex
 
 **Position Options:**
 
-* `before` - Insert above the section heading. In AsciiDoc, block metadata directly above the heading (`[[anchor]]`, `[#id]`, `[attributes]`, `.Title`) belongs to the heading; the content goes above it.
+* `before` - Insert above the section heading. In AsciiDoc, block metadata directly above the heading (`[[anchor]]`, `[#id]`, `[attributes]`, `.Title`) belongs to the heading; the content goes above it. Lines that continue a paragraph are never taken for metadata.
 * `after` - Insert below the section, *including all child sections* (before the next sibling at the same or a higher level).
 * `append` - Insert at the end of the section, below all child sections. This is the same place as `after`.
 
@@ -423,7 +423,7 @@ dacli insert <PATH> --position before|after|append --content "..." [--raw] [--ex
 * `--raw` - Do not convert `\n`, `\t` and `\r` in `--content`.
 * `--expected-hash HASH` - Hash of the reference section (from `section` or `metadata`). The insert fails with a hash conflict if that section changed in the meantime.
 
-NOTE: Inserted content is always a block of its own. dacli puts one blank line between it and non-blank text before or after it, whatever the content starts with. Blank lines at the start and end of the content are dropped.
+NOTE: Inserted content is always a block of its own. dacli puts one blank line between it and non-blank text before or after it, whatever the content starts with. Blank lines at the start and end of the content are dropped; everything between them is inserted as it is.
 
 **Result:** `inserted_at.line` is the line of the first inserted content line. `previous_hash` and `new_hash` cover the whole file (`"hash_scope": "file"`); they cannot be used as `--expected-hash`.
 

@@ -84,6 +84,17 @@ class TestReadModifyWrite:
         result = json.loads(run(docs, "update", "doc:a", "--content", "new").stdout)
         assert result["new_hash"] == read_hash(docs)
 
+    def test_new_hash_matches_when_the_title_is_replaced(self, docs: Path):
+        """Leading blank lines in the new content must not move the heading."""
+        result = run(
+            docs, "update", "doc:a", "--no-preserve-title", "--content", "\\n\\n== A2\\n\\nnew"
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["new_hash"] == read_hash(docs, "doc:a2")
+        assert (docs / "doc.adoc").read_text(encoding="utf-8") == (
+            "= Doc\n\n== A2\n\nnew\n\n== B\n\ntext b\n"
+        )
+
 
 class TestInsertWithExpectedHash:
     def test_insert_accepts_hash_of_target_section(self, docs: Path):
@@ -165,3 +176,21 @@ class TestClearWarningOnlyWhenWritten:
         result = run(docs, "update", "doc:a", "--content", "")
         assert result.exit_code == 0
         assert "Warning: Section content will be cleared" in result.stderr
+
+
+class TestWriteExitCodes:
+    """Only a missing section is 'path not found'; a missing file is a write error."""
+
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            ("Section 'doc:x' not found", 3),
+            ("Hash conflict: expected 'a', but current is 'b'", 1),
+            ("Failed to insert content: File not found: /docs/doc.adoc", 5),
+            ("Failed to write file", 5),
+        ],
+    )
+    def test_exit_code_for_error(self, error: str, expected: int):
+        from dacli.cli import _write_exit_code
+
+        assert _write_exit_code(error) == expected

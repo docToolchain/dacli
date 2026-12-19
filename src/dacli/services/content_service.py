@@ -4,15 +4,21 @@ Provides shared logic for CLI and MCP content manipulation operations.
 """
 
 import hashlib
+import re
 from pathlib import Path
 
-from dacli.asciidoc_parser import is_block_metadata_line
+from dacli.asciidoc_parser import heading_block_start
 from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
 from dacli.models import Section
 from dacli.structure_index import StructureIndex
 
 INSERT_POSITIONS = ("before", "after", "append")
 ASCIIDOC_SUFFIXES = (".adoc", ".asciidoc")
+
+# Blank lines at the start and at the end of content. Only line feeds count
+# as line ends; every other character belongs to the content.
+LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t]*\r?\n)+")
+TRAILING_BLANK_LINES = re.compile(r"(?:\r?\n[ \t]*)+\Z")
 
 
 def compute_hash(content: str) -> str:
@@ -218,6 +224,9 @@ def update_section(
                     "Expected content to start with '=' (AsciiDoc) or '#' (Markdown)."
                 ),
             }
+        # The section starts with its heading: drop blank lines above it, so
+        # that the heading stays on the section's first line.
+        new_content = stripped_content
 
         # Issue #217 / #245: Reject heading level changes
         first_line = stripped_content.split("\n", 1)[0]
@@ -329,9 +338,10 @@ def _get_block_start_line(section: Section, lines: list[str]) -> int:
     if section.source_location.file.suffix.lower() not in ASCIIDOC_SUFFIXES:
         return start_line
 
-    while start_line > 1 and is_block_metadata_line(lines[start_line - 2].rstrip("\r\n")):
-        start_line -= 1
-    return start_line
+    def text_of(line_num: int) -> str:
+        return lines[line_num - 1].rstrip("\r\n") if 0 < line_num <= len(lines) else ""
+
+    return heading_block_start(start_line, text_of)
 
 
 def _splice_block(lines: list[str], at: int, content: str) -> tuple[list[str], int]:
@@ -340,6 +350,7 @@ def _splice_block(lines: list[str], at: int, content: str) -> tuple[list[str], i
     A blank line separates the content from a non-blank line before it and
     from a non-blank line after it (Issues #297, #298). Blank lines at the
     edges of the content are dropped, so exactly one blank line remains.
+    Everything between them is inserted as it is.
 
     Args:
         lines: File lines with line endings.
@@ -353,20 +364,15 @@ def _splice_block(lines: list[str], at: int, content: str) -> tuple[list[str], i
     if before and not before[-1].endswith("\n"):
         before[-1] += "\n"  # file ended without a newline
 
-    block = content.splitlines()
-    while block and not block[0].strip():
-        block.pop(0)
-    while block and not block[-1].strip():
-        block.pop()
-    if not block:
+    block = TRAILING_BLANK_LINES.sub("", LEADING_BLANK_LINES.sub("", content))
+    if not block.strip():
         return before + ["\n"] + after, len(before) + 1
 
     lead = ["\n"] if before and before[-1].strip() else []
     trail = ["\n"] if after and after[0].strip() else []
-    inserted = [line + "\n" for line in block]
 
     first_content_line = len(before) + len(lead) + 1
-    return before + lead + inserted + trail + after, first_content_line
+    return before + lead + [block + "\n"] + trail + after, first_content_line
 
 
 def insert_content(

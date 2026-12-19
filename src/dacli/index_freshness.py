@@ -27,21 +27,25 @@ class FileState:
     Attributes:
         mtime_ns: Modification time in nanoseconds
         size: File size in bytes
-        digest: SHA-256 of the file content
+        digest: SHA-256 of the file content, None if the content cannot be
+                read (no permission, or the path is a directory)
     """
 
     mtime_ns: int
     size: int
-    digest: str
+    digest: str | None
 
 
 def _read_state(file_path: Path) -> FileState | None:
-    """Return the current state of a file, or None if it cannot be read."""
+    """Return the current state of a file, or None if it does not exist."""
     try:
         stat = file_path.stat()
-        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
     except OSError:
         return None
+    try:
+        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+    except OSError:
+        digest = None
     return FileState(mtime_ns=stat.st_mtime_ns, size=stat.st_size, digest=digest)
 
 
@@ -110,10 +114,12 @@ class IndexFreshness:
     def file_changed(self, file_path: Path) -> bool:
         """Check whether the content of one file differs from what was indexed.
 
-        A file that was not indexed counts as changed.
+        A file that was not indexed or cannot be read counts as changed.
         """
         recorded = self._recorded.get(file_path.resolve())
         current = _read_state(file_path)
         if recorded is None or current is None:
+            return True
+        if recorded.digest is None or current.digest is None:
             return True
         return current.digest != recorded.digest

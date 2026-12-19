@@ -76,6 +76,19 @@ def _process_escape_sequences(content: str) -> str:
     )
 
 
+def _write_exit_code(error: str) -> int:
+    """Map the error message of a failed update or insert to an exit code.
+
+    Only a missing section is "path not found". A missing file is a write
+    error, although its message contains "not found" too.
+    """
+    if error.startswith("Section '") and error.endswith("' not found"):
+        return EXIT_PATH_NOT_FOUND
+    if error.startswith("Hash conflict"):
+        return EXIT_ERROR
+    return EXIT_WRITE_ERROR
+
+
 # Issue #301: One description of how --content is read, shown by insert and update
 CONTENT_HELP = (
     "{subject}. The sequences \\n, \\t and \\r become newline, tab and carriage "
@@ -290,7 +303,10 @@ def _use_utf8_output() -> None:
         return
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8")
+            # backslashreplace: a lone surrogate (from a file name or an
+            # argument that is not valid UTF-8) is written as an escape
+            # instead of raising UnicodeEncodeError.
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, ValueError, OSError):
             pass  # Replaced or detached stream: leave it as it is
 
@@ -303,25 +319,40 @@ def _stdout_is_utf8() -> bool:
         return False
 
 
+def _is_valid_unicode(text: str) -> bool:
+    """Check that text holds no lone surrogates, which no stream can encode."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def format_output(ctx: CliContext, data: dict) -> str:
     """Format output data according to the specified format.
 
     Issue #303: Non-ASCII characters are written as they are when stdout is
     UTF-8. Only on other encodings do JSON and YAML fall back to escapes.
     """
-    keep_unicode = _stdout_is_utf8()
-    indent = 2 if ctx.pretty else None
-    if ctx.output_format == "json":
-        return json.dumps(data, indent=indent, default=str, ensure_ascii=not keep_unicode)
-    elif ctx.output_format == "yaml":
+    if ctx.output_format == "text":
+        return _format_as_text(data)
+
+    def render(keep_unicode: bool) -> str:
+        indent = 2 if ctx.pretty else None
+        if ctx.output_format == "json":
+            return json.dumps(data, indent=indent, default=str, ensure_ascii=not keep_unicode)
         try:
             import yaml
 
             return yaml.dump(data, default_flow_style=False, allow_unicode=keep_unicode)
         except ImportError:
             return json.dumps(data, indent=2, default=str, ensure_ascii=not keep_unicode)
-    else:  # text
-        return _format_as_text(data)
+
+    if not _stdout_is_utf8():
+        return render(keep_unicode=False)
+    output = render(keep_unicode=True)
+    # Lone surrogates cannot be encoded; the escaped form can always be written.
+    return output if _is_valid_unicode(output) else render(keep_unicode=False)
 
 
 def _format_as_text(data: dict, indent: int = 0) -> str:
@@ -777,12 +808,7 @@ def update(
     click.echo(format_output(ctx, result))
 
     if not result.get("success", False):
-        if "not found" in result.get("error", ""):
-            sys.exit(EXIT_PATH_NOT_FOUND)
-        elif "Hash conflict" in result.get("error", ""):
-            sys.exit(EXIT_ERROR)
-        else:
-            sys.exit(EXIT_WRITE_ERROR)
+        sys.exit(_write_exit_code(result.get("error", "")))
 
 
 @cli.command()
@@ -828,12 +854,7 @@ def insert(
     click.echo(format_output(ctx, result))
 
     if not result.get("success", False):
-        if "not found" in result.get("error", ""):
-            sys.exit(EXIT_PATH_NOT_FOUND)
-        elif "Hash conflict" in result.get("error", ""):
-            sys.exit(EXIT_ERROR)
-        else:
-            sys.exit(EXIT_WRITE_ERROR)
+        sys.exit(_write_exit_code(result.get("error", "")))
 
 
 if __name__ == "__main__":

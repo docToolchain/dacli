@@ -198,9 +198,19 @@ Attributes are substituted **before** path resolution:
 * The offset applies to the included file only and ends with the include.
 * Offsets of nested includes add up: a file included with `+1` from a file that was itself included with `+1` is shifted by 2.
 * The section records the shift in `level_offset`. The heading in the source file has the level `level - level_offset`; `update_section` writes and checks headings with that source level, so an included `= Title` stays `= Title`.
-* An invalid value is ignored.
+* A value in quotes (`leveloffset="+1"`) is accepted. An invalid value is ignored.
 
-An included document title without `leveloffset` stays at level 0. It then claims the path of the root document, and `validate` reports `duplicate_path`.
+A heading at level 0 is a document title. An included title without `leveloffset`, or a heading that a negative offset brings to level 0, claims the path of the root document; `validate` then reports `duplicate_path`.
+
+==== Section Boundaries
+
+A section starts at its heading line and ends above the next heading in the same file.
+
+Block metadata directly above a heading belongs to that heading, not to the section before it: block anchors (`[[id]]`), block attribute lines (`[#id]`, `[appendix]`) and block titles (`.Title`). The section before it ends above these lines.
+
+This holds only where a new block can start: after a blank line, a block or table delimiter, another heading or a preprocessor directive. A line that continues a paragraph is text, even if it stands in brackets or starts with a dot.
+
+A file that is included twice yields two sections for each of its headings. Both cover the same lines.
 
 === Source Mapping
 

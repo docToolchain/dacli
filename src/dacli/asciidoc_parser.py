@@ -7,6 +7,7 @@ AC-ADOC-06, AC-ADOC-07), and cross-references (AC-ADOC-08).
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,6 +57,9 @@ ADMONITION_PATTERN = re.compile(r"^(NOTE|TIP|IMPORTANT|WARNING|CAUTION):\s*(.*)$
 # and block titles (.Title)
 BLOCK_METADATA_PATTERN = re.compile(r"^(\[.*\]|\.[^\s.].*)\s*$")
 
+# Lines the preprocessor consumes; a new block can start below them
+PREPROCESSOR_DIRECTIVE_PATTERN = re.compile(r"^(include|ifdef|ifndef|ifeval|endif)::.*\[.*\]\s*$")
+
 # Conditional block patterns (Issue #14)
 # ifdef::attr[] or ifdef::attr[inline content]
 IFDEF_PATTERN = re.compile(r"^ifdef::([a-zA-Z0-9_-]+)\[(.*)\]$")
@@ -74,10 +78,9 @@ DESCRIPTION_LIST_PATTERN = re.compile(r"^.+::(\s+.+)?$")
 
 
 def is_block_metadata_line(line: str) -> bool:
-    """Check whether a line is block metadata that belongs to the block below it.
+    """Check whether a line looks like block metadata.
 
-    A block anchor, block attribute line or block title directly above a
-    heading is part of that heading, not of the section before it (Issue #297).
+    Whether it is metadata depends on where it stands: see heading_block_start.
 
     Args:
         line: A single line of AsciiDoc source
@@ -86,6 +89,48 @@ def is_block_metadata_line(line: str) -> bool:
         True for [[anchor]], [#id], [attribute,list] and .Title lines
     """
     return BLOCK_METADATA_PATTERN.match(line) is not None
+
+
+def _new_block_can_start_after(line: str) -> bool:
+    """Check whether the line below this one starts a new block.
+
+    True after a blank line, a block or table delimiter, a heading and a
+    preprocessor directive. False after ordinary text: the next line then
+    continues that paragraph.
+    """
+    return (
+        not line.strip()
+        or BLOCK_DELIMITER_PATTERN.match(line) is not None
+        or TABLE_DELIMITER_PATTERN.match(line) is not None
+        or SECTION_PATTERN.match(line) is not None
+        or PREPROCESSOR_DIRECTIVE_PATTERN.match(line) is not None
+    )
+
+
+def heading_block_start(heading_line: int, text_of: Callable[[int], str]) -> int:
+    """Find the line where the block of a heading starts.
+
+    A block anchor, block attribute line or block title directly above a
+    heading belongs to that heading, not to the section before it
+    (Issue #297). This holds only where a new block can start. Lines that
+    continue a paragraph are text, even if they stand in brackets or start
+    with a dot.
+
+    Args:
+        heading_line: 1-based line number of the heading
+        text_of: Returns the text of a 1-based line number, "" if unknown
+
+    Returns:
+        1-based line number of the first metadata line of the heading, or
+        heading_line if it has none
+    """
+    start = heading_line
+    while start > 1 and is_block_metadata_line(text_of(start - 1)):
+        start -= 1
+
+    if start > 1 and not _new_block_can_start_after(text_of(start - 1)):
+        return heading_line
+    return start
 
 
 def apply_level_offset(option: str | None, current_offset: int) -> int:
@@ -103,6 +148,7 @@ def apply_level_offset(option: str | None, current_offset: int) -> int:
     """
     if option is None:
         return current_offset
+    option = option.strip().strip("\"'")
     try:
         value = int(option)
     except ValueError:
@@ -787,17 +833,27 @@ class AsciidocStructureParser:
             # Get max line number for this file
             max_line = lines_per_file.get(file_path, 0)
 
+            def text_of(line_num: int, file_path: Path = file_path) -> str:
+                return line_text.get((file_path, line_num), "")
+
             # Compute end_line for each section
-            for i, section in enumerate(file_sections):
-                if i + 1 < len(file_sections):
+            for section in file_sections:
+                # The next heading further down in this file. A file that is
+                # included twice yields two sections for the same heading;
+                # both get the same range.
+                next_start = next(
+                    (
+                        other.source_location.line
+                        for other in file_sections
+                        if other.source_location.line > section.source_location.line
+                    ),
+                    None,
+                )
+                if next_start is not None:
                     # The section ends above the next heading and above the
                     # block metadata that belongs to that heading (Issue #297)
-                    end_line = file_sections[i + 1].source_location.line - 1
-                    while end_line > section.source_location.line and is_block_metadata_line(
-                        line_text.get((file_path, end_line), "")
-                    ):
-                        end_line -= 1
-                    section.source_location.end_line = end_line
+                    end_line = heading_block_start(next_start, text_of) - 1
+                    section.source_location.end_line = max(end_line, section.source_location.line)
                 else:
                     # Last section in file, ends at file end
                     section.source_location.end_line = max_line
