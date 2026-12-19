@@ -167,6 +167,22 @@ class StructureIndex:
         """
         return self._file_to_sections.get(file_path, [])
 
+    def get_source_files(self) -> set[Path]:
+        """Get every file the index was built from.
+
+        Covers root documents, files that hold sections, and all include
+        targets (also those without headings or outside the docs root).
+
+        Returns:
+            Set of file paths
+        """
+        files = set(self._file_to_sections)
+        for doc in self._documents:
+            files.add(doc.file_path)
+            if isinstance(doc, AsciidocDocument):
+                files.update(inc.target_path for inc in doc.includes)
+        return files
+
     def get_suggestions(self, requested_path: str, max_suggestions: int = 5) -> list[str]:
         """Get path suggestions for a non-existent path.
 

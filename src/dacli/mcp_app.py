@@ -13,8 +13,10 @@ Tools:
     - get_metadata: Get project or section metadata
 """
 
+import functools
 import logging
 import sys
+import threading
 from pathlib import Path
 
 from fastmcp import FastMCP
@@ -22,7 +24,9 @@ from fastmcp import FastMCP
 from dacli import __version__
 from dacli.asciidoc_parser import AsciidocStructureParser
 from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
+from dacli.file_utils import find_doc_files
 from dacli.index_builder import build_index as _build_index
+from dacli.index_freshness import IndexFreshness
 from dacli.markdown_parser import MarkdownStructureParser
 from dacli.services import (
     compute_hash,
@@ -135,22 +139,34 @@ def create_mcp_server(
     asciidoc_parser = AsciidocStructureParser(base_path=docs_root)
     markdown_parser = MarkdownStructureParser(base_path=docs_root)
 
-    # Build initial index
-    _build_index(
-        docs_root,
-        index,
-        asciidoc_parser,
-        markdown_parser,
-        respect_gitignore=respect_gitignore,
-        include_hidden=include_hidden,
-    )
+    def indexed_files() -> set[Path]:
+        """All files the index depends on: scanned documents plus include targets."""
+        files = {
+            file_path
+            for pattern in ("*.adoc", "*.md")
+            for file_path in find_doc_files(
+                docs_root,
+                pattern,
+                respect_gitignore=respect_gitignore,
+                include_hidden=include_hidden,
+            )
+        }
+        files.update(index.get_source_files())
+        return files
+
+    # Issue #304: The index is valid only while the files stay as they were
+    # when it was built. Tool calls run in worker threads, so one lock guards
+    # the freshness check, a possible rebuild and the tool body.
+    freshness = IndexFreshness(indexed_files)
+    index_lock = threading.RLock()
 
     def rebuild_index() -> None:
-        """Rebuild the index after file modifications.
+        """Rebuild the index from the files on disk.
 
-        This ensures the index reflects the current state of the file system
-        after write operations like update_section or insert_content.
+        Runs at startup, after the server's own writes, and whenever files
+        were changed from outside (Issue #304).
         """
+        seen = freshness.snapshot()
         _build_index(
             docs_root,
             index,
@@ -159,9 +175,35 @@ def create_mcp_server(
             respect_gitignore=respect_gitignore,
             include_hidden=include_hidden,
         )
+        freshness.record(seen)
+
+    def refresh_before_write(section_path: str) -> None:
+        """Make sure the line range of a section is current before writing to it.
+
+        Compares file content, so it also catches a change that left size
+        and modification time untouched (Issue #304).
+        """
+        section = index.get_section(section_path.lstrip("/"))
+        if section is not None and freshness.file_changed(section.source_location.file):
+            rebuild_index()
+
+    def index_tool(fn):
+        """Register fn as an MCP tool that sees the files as they are on disk now."""
+
+        @functools.wraps(fn)
+        def on_current_index(*args, **kwargs):
+            with index_lock:
+                if freshness.is_stale():
+                    rebuild_index()
+                return fn(*args, **kwargs)
+
+        return mcp.tool()(on_current_index)
+
+    # Build initial index
+    rebuild_index()
 
     # Register tools
-    @mcp.tool()
+    @index_tool
     def get_structure(max_depth: int | None = None) -> dict:
         """Get the hierarchical document structure.
 
@@ -185,7 +227,7 @@ def create_mcp_server(
             raise ValueError("max_depth must be non-negative")
         return index.get_structure(max_depth)
 
-    @mcp.tool()
+    @index_tool
     def get_section(path: str) -> dict | None:
         """Read the content of a specific section.
 
@@ -248,7 +290,7 @@ def create_mcp_server(
         except FileReadError as e:
             return {"error": f"Failed to read section content: {e}"}
 
-    @mcp.tool()
+    @index_tool
     def get_sections_at_level(level: int) -> dict:
         """Get all sections at a specific nesting level.
 
@@ -283,7 +325,7 @@ def create_mcp_server(
             "count": len(sections),
         }
 
-    @mcp.tool()
+    @index_tool
     def search(
         query: str,
         scope: str | None = None,
@@ -336,7 +378,7 @@ def create_mcp_server(
             "total_results": len(results),
         }
 
-    @mcp.tool()
+    @index_tool
     def get_elements(
         element_type: str | None = None,
         section_path: str | None = None,
@@ -409,7 +451,7 @@ def create_mcp_server(
             "count": len(element_dicts),
         }
 
-    @mcp.tool()
+    @index_tool
     def update_section(
         path: str,
         content: str,
@@ -437,6 +479,7 @@ def create_mcp_server(
             Success status with 'success', 'path', 'location', 'previous_hash',
             and 'new_hash' for optimistic locking support.
         """
+        refresh_before_write(path)
         result = service_update_section(
             index=index,
             file_handler=file_handler,
@@ -450,7 +493,7 @@ def create_mcp_server(
             rebuild_index()
         return result
 
-    @mcp.tool()
+    @index_tool
     def insert_content(
         path: str,
         position: str,
@@ -482,6 +525,7 @@ def create_mcp_server(
         # The index uses paths without leading slash
         normalized_path = path.lstrip("/")
 
+        refresh_before_write(normalized_path)
         section = index.get_section(normalized_path)
         if section is None:
             return {"success": False, "error": f"Section '{normalized_path}' not found"}
@@ -578,7 +622,7 @@ def create_mcp_server(
         except (FileReadError, FileWriteError) as e:
             return {"success": False, "error": f"Failed to insert content: {e}"}
 
-    @mcp.tool()
+    @index_tool
     def get_metadata(path: str | None = None) -> dict:
         """Get metadata about the project or a specific section.
 
@@ -601,7 +645,7 @@ def create_mcp_server(
         else:
             return get_section_metadata(index, path)
 
-    @mcp.tool()
+    @index_tool
     def get_dependencies() -> dict:
         """Get include dependencies between documentation files.
 
@@ -614,7 +658,7 @@ def create_mcp_server(
         """
         return index.get_dependencies()
 
-    @mcp.tool()
+    @index_tool
     def validate_structure() -> dict:
         """Validate the document structure.
 
