@@ -28,8 +28,8 @@ import click
 from dacli import __version__
 from dacli.asciidoc_parser import AsciidocStructureParser
 from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
-from dacli.markdown_parser import MarkdownStructureParser
 from dacli.index_builder import build_index
+from dacli.markdown_parser import MarkdownStructureParser
 from dacli.services import (
     compute_hash,
     get_project_metadata,
