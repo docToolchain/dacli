@@ -12,6 +12,7 @@ Key features:
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -166,6 +167,34 @@ class StructureIndex:
             List of sections in the file (empty if file not indexed)
         """
         return self._file_to_sections.get(file_path, [])
+
+    def get_included_files(self) -> set[Path]:
+        """Get every file that an indexed document includes.
+
+        Covers nested includes and include targets without headings.
+
+        Returns:
+            Set of resolved include target paths
+        """
+        included: set[Path] = set()
+        for doc in self._documents:
+            if isinstance(doc, AsciidocDocument):
+                included.update(inc.target_path for inc in doc.includes)
+        return included
+
+    def get_source_files(self) -> set[Path]:
+        """Get every file the index was built from.
+
+        Covers root documents, files that hold sections, and all include
+        targets (also those without headings or outside the docs root).
+
+        Returns:
+            Set of file paths
+        """
+        files = set(self._file_to_sections)
+        files.update(doc.file_path for doc in self._documents)
+        files.update(self.get_included_files())
+        return files
 
     def get_suggestions(self, requested_path: str, max_suggestions: int = 5) -> list[str]:
         """Get path suggestions for a non-existent path.
@@ -384,6 +413,7 @@ class StructureIndex:
         scope: str | None = None,
         case_sensitive: bool = False,
         max_results: int = 20,
+        whole_word: bool = False,
     ) -> list[SearchResult]:
         """Search for content matching query.
 
@@ -394,14 +424,15 @@ class StructureIndex:
             scope: Optional path prefix to limit search scope
             case_sensitive: Whether search is case-sensitive
             max_results: Maximum number of results to return (default: 20)
+            whole_word: If True, match the query only where no letter, digit,
+                        underscore or hyphen touches it, so that "R-021" does
+                        not match "ADR-021" (Issue #302)
 
         Returns:
             List of SearchResult objects
         """
         results: list[SearchResult] = []
-
-        # Prepare query for matching
-        search_query = query if case_sensitive else query.lower()
+        find = self._build_matcher(query, case_sensitive, whole_word)
 
         for path, section in self._path_to_section.items():
             # Check scope filter
@@ -409,11 +440,10 @@ class StructureIndex:
                 continue
 
             # Check title match
-            title = section.title if case_sensitive else section.title.lower()
-            if search_query in title:
+            match_pos = find(section.title)
+            if match_pos >= 0:
                 # Calculate simple relevance score - title matches score higher
-                match_pos = title.find(search_query)
-                score = 1.0 - (match_pos / max(len(title), 1)) * 0.3
+                score = 1.0 - (match_pos / max(len(section.title), 1)) * 0.3
 
                 results.append(
                     SearchResult(
@@ -427,10 +457,9 @@ class StructureIndex:
 
             # Check content match
             content = self._section_content.get(path, "")
-            search_content = content if case_sensitive else content.lower()
-            if search_query in search_content:
-                # Find match position and create context snippet
-                match_pos = search_content.find(search_query)
+            match_pos = find(content)
+            if match_pos >= 0:
+                # Create context snippet around the match
                 context = self._build_context_snippet(content, match_pos, query)
 
                 # Content matches score lower than title matches
@@ -454,6 +483,37 @@ class StructureIndex:
         results.sort(key=lambda r: r.score, reverse=True)
 
         return results[:max_results]
+
+    @staticmethod
+    def _build_matcher(query: str, case_sensitive: bool, whole_word: bool):
+        """Build a function that finds the query in a text.
+
+        Args:
+            query: Search query string, always taken literally
+            case_sensitive: Whether matching is case-sensitive
+            whole_word: Whether the match must be a word of its own (Issue #302)
+
+        Returns:
+            Function that maps a text to the position of the first match,
+            or -1 if there is none
+        """
+        if whole_word:
+            # The query is escaped: it never acts as a regular expression.
+            flags = 0 if case_sensitive else re.IGNORECASE
+            pattern = re.compile(rf"(?<![\w-]){re.escape(query)}(?![\w-])", flags)
+
+            def find_word(text: str) -> int:
+                match = pattern.search(text)
+                return match.start() if match else -1
+
+            return find_word
+
+        needle = query if case_sensitive else query.lower()
+
+        def find_substring(text: str) -> int:
+            return (text if case_sensitive else text.lower()).find(needle)
+
+        return find_substring
 
     def _build_context_snippet(
         self, content: str, match_pos: int, query: str, context_chars: int = 40

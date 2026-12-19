@@ -1,6 +1,8 @@
 === ADR-013: Security Mitigations - Tier 2 Implementation
 
-*Status:* Accepted (2026-02-11)
+*Status:* Accepted (2026-02-11), amended (2026-12-19)
+
+*Amendment (2026-12-19):* The Claude Code review workflow (`.github/workflows/claude-code-review.yml`) was removed. AI-assisted code review is no longer an automated gate on pull requests; it is requested on demand in a Claude Code session. Four of the five Tier 2 measures below remain automated or documented as decided. This replaces item 2 of the Tier 2 list and the figure "Tier 2 (5/5 measures)" under Consequences; the text below records the decision as it was taken.
 
 *Deciders:* Development Team + Claude Code
 

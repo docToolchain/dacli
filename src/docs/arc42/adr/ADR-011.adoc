@@ -1,6 +1,8 @@
 === ADR-011: Risk Classification - dacli CLI (Tier 2)
 
-*Status:* Accepted (2026-02-11)
+*Status:* Accepted (2026-02-11), amended (2026-12-19)
+
+*Amendment (2026-12-19):* AI-assisted code review is no longer an automated Tier 2 measure; see the amendment of ADR-013.
 
 *Deciders:* Development Team + Claude Code
 

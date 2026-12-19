@@ -6,8 +6,6 @@ dependencies (click, pyyaml, pathspec).
 """
 
 import ast
-import importlib
-import sys
 from pathlib import Path
 
 SRC_DIR = Path(__file__).parent.parent / "src"

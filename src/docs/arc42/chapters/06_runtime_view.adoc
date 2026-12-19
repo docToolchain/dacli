@@ -85,6 +85,51 @@ deactivate Server
 @enduml
 ----
 
+=== Scenario: A File Changes Between Two Tool Calls
+
+The MCP server runs for hours, while editors, `git pull`, the CLI and other agents change the files. The server must never write to line numbers from an older state (quality goal REL-3). It therefore checks the files before every tool call and holds one lock around check, rebuild and tool body.
+
+[plantuml, usecase-refresh-sequence, svg]
+----
+@startuml
+title Sequence Diagram: Tool Call After a Change on Disk
+
+participant "MCP Client" as Client
+participant "MCP Tools" as Server
+participant "Index Freshness" as Fresh
+participant "Structure Index" as Idx
+participant "Service Layer" as Svc
+participant "File System" as FS
+
+Client -> Server: update_section(path, content, expected_hash)
+activate Server
+
+Server -> Fresh: is_stale()
+Fresh -> FS: stat of every documentation file
+Fresh --> Server: true (modification time or size differs,\nfile added or removed)
+Server -> Idx: rebuild from disk
+
+Server -> Fresh: file_changed(target file)
+Fresh -> FS: read target file
+Fresh --> Server: false (SHA-256 matches the indexed state)
+
+Server -> Svc: update_section(...)
+Svc -> FS: read section, compare expected_hash
+alt hash matches
+    Svc -> FS: write atomically
+    Svc --> Server: success, new_hash
+    Server -> Idx: rebuild from disk
+else section changed since it was read
+    Svc --> Server: conflict, current_hash
+end
+
+Server --> Client: result
+deactivate Server
+@enduml
+----
+
+A read tool call takes the same path without the content comparison and without the write.
+
 === Scenario: Server Initialization
 
 When the server starts, it needs to parse the entire documentation project to build an in-memory index of the structure. This enables fast lookups for subsequent requests.

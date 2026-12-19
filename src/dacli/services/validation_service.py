@@ -14,7 +14,7 @@ def validate_structure(index: StructureIndex, docs_root: Path) -> dict:
     """Validate the document structure.
 
     Checks for:
-    - Orphaned files (not included in any document)
+    - Orphaned files (files without sections that no document includes)
     - Parse warnings (unclosed blocks, tables)
 
     Args:
@@ -54,8 +54,11 @@ def validate_structure(index: StructureIndex, docs_root: Path) -> dict:
         for chain_path in circ_error["include_chain"]:
             circular_files.add(chain_path.resolve())
 
-    # Get all indexed files
-    indexed_files = set(index._file_to_sections.keys())
+    # Files that are part of the documentation: they hold sections, or a
+    # document includes them. Issue #300: An included file needs no heading
+    # (attribute files, tables, text fragments).
+    used_files = {f.resolve() for f in index._file_to_sections}
+    used_files.update(f.resolve() for f in index.get_included_files())
 
     # Get all doc files in docs_root (respecting gitignore)
     all_doc_files: set[Path] = set()
@@ -64,22 +67,20 @@ def validate_structure(index: StructureIndex, docs_root: Path) -> dict:
     for md_file in find_doc_files(docs_root, "*.md"):
         all_doc_files.add(md_file.resolve())
 
-    # Check for orphaned files (files not indexed)
+    # Check for orphaned files
     # Issue #251: Exclude files involved in circular includes from orphaned detection
-    indexed_resolved = {f.resolve() for f in indexed_files}
-    for doc_file in all_doc_files:
-        if doc_file not in indexed_resolved and doc_file not in circular_files:
-            try:
-                rel_path = doc_file.relative_to(docs_root_resolved)
-            except ValueError:
-                rel_path = doc_file
-            warnings.append(
-                {
-                    "type": "orphaned_file",
-                    "path": str(rel_path),
-                    "message": "File is not included in any document",
-                }
-            )
+    for doc_file in sorted(all_doc_files - used_files - circular_files):
+        try:
+            rel_path = doc_file.relative_to(docs_root_resolved)
+        except ValueError:
+            rel_path = doc_file
+        warnings.append(
+            {
+                "type": "orphaned_file",
+                "path": str(rel_path),
+                "message": "File is not included in any document",
+            }
+        )
 
     # Collect parse warnings from all documents (Issue #148)
     for doc in index._documents:

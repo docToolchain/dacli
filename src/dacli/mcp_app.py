@@ -13,21 +13,30 @@ Tools:
     - get_metadata: Get project or section metadata
 """
 
+import functools
 import logging
 import sys
+import threading
 from pathlib import Path
 
 from fastmcp import FastMCP
 
 from dacli import __version__
 from dacli.asciidoc_parser import AsciidocStructureParser
-from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
+from dacli.file_handler import FileReadError, FileSystemHandler
+from dacli.file_utils import find_doc_files
 from dacli.index_builder import build_index as _build_index
+from dacli.index_freshness import IndexFreshness
 from dacli.markdown_parser import MarkdownStructureParser
 from dacli.services import (
-    compute_hash,
     get_project_metadata,
     get_section_metadata,
+)
+from dacli.services import (
+    insert_content as service_insert_content,
+)
+from dacli.services import (
+    read_section as service_read_section,
 )
 from dacli.services import (
     update_section as service_update_section,
@@ -35,8 +44,7 @@ from dacli.services import (
 from dacli.services import (
     validate_structure as service_validate_structure,
 )
-from dacli.services.content_service import _get_section_end_line
-from dacli.structure_index import Section, StructureIndex
+from dacli.structure_index import StructureIndex
 
 # Configure logging to stderr (stdout is reserved for MCP protocol)
 logging.basicConfig(
@@ -45,58 +53,6 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 logger = logging.getLogger(__name__)
-
-
-def _get_section_append_line(
-    section: Section,
-    index: StructureIndex,
-    file_handler,
-) -> int:
-    """Get the line number where content should be appended (after all descendants).
-
-    Issue #229: For 'after' position, we need to find the end of the last descendant
-    section, not just the end of the section's own content.
-
-    Args:
-        section: The parent section to append to
-        index: Structure index for finding related sections
-        file_handler: File handler for reading files
-
-    Returns:
-        The line number where content should be inserted (1-based)
-    """
-    file_path = section.source_location.file
-    all_sections = index.get_sections_by_file(file_path)
-
-    # Find all descendants (sections whose path starts with parent path)
-    parent_path = section.path
-    descendants = []
-    for s in all_sections:
-        # Skip the parent itself
-        if s.path == parent_path:
-            continue
-        # Check if this is a descendant
-        # Level 1 children use ":" separator (e.g., "doc:child")
-        # Nested children use "." separator (e.g., "doc:child.grandchild")
-        if parent_path == "":
-            # Root document - all sections are descendants
-            if s.path != "":
-                descendants.append(s)
-        elif s.path.startswith(parent_path + ":") or s.path.startswith(parent_path + "."):
-            descendants.append(s)
-
-    if not descendants:
-        # No children, use section's own end line
-        return _get_section_end_line(section, file_path, file_handler)
-
-    # Find the descendant with the highest end line
-    max_end_line = _get_section_end_line(section, file_path, file_handler)
-    for desc in descendants:
-        desc_end = _get_section_end_line(desc, file_path, file_handler)
-        if desc_end > max_end_line:
-            max_end_line = desc_end
-
-    return max_end_line
 
 
 def create_mcp_server(
@@ -135,22 +91,34 @@ def create_mcp_server(
     asciidoc_parser = AsciidocStructureParser(base_path=docs_root)
     markdown_parser = MarkdownStructureParser(base_path=docs_root)
 
-    # Build initial index
-    _build_index(
-        docs_root,
-        index,
-        asciidoc_parser,
-        markdown_parser,
-        respect_gitignore=respect_gitignore,
-        include_hidden=include_hidden,
-    )
+    def indexed_files() -> set[Path]:
+        """All files the index depends on: scanned documents plus include targets."""
+        files = {
+            file_path
+            for pattern in ("*.adoc", "*.md")
+            for file_path in find_doc_files(
+                docs_root,
+                pattern,
+                respect_gitignore=respect_gitignore,
+                include_hidden=include_hidden,
+            )
+        }
+        files.update(index.get_source_files())
+        return files
+
+    # Issue #304: The index is valid only while the files stay as they were
+    # when it was built. Tool calls run in worker threads, so one lock guards
+    # the freshness check, a possible rebuild and the tool body.
+    freshness = IndexFreshness(indexed_files)
+    index_lock = threading.RLock()
 
     def rebuild_index() -> None:
-        """Rebuild the index after file modifications.
+        """Rebuild the index from the files on disk.
 
-        This ensures the index reflects the current state of the file system
-        after write operations like update_section or insert_content.
+        Runs at startup, after the server's own writes, and whenever files
+        were changed from outside (Issue #304).
         """
+        seen = freshness.snapshot()
         _build_index(
             docs_root,
             index,
@@ -159,9 +127,35 @@ def create_mcp_server(
             respect_gitignore=respect_gitignore,
             include_hidden=include_hidden,
         )
+        freshness.record(seen)
+
+    def refresh_before_write(section_path: str) -> None:
+        """Make sure the line range of a section is current before writing to it.
+
+        Compares file content, so it also catches a change that left size
+        and modification time untouched (Issue #304).
+        """
+        section = index.get_section(section_path.lstrip("/"))
+        if section is not None and freshness.file_changed(section.source_location.file):
+            rebuild_index()
+
+    def index_tool(fn):
+        """Register fn as an MCP tool that sees the files as they are on disk now."""
+
+        @functools.wraps(fn)
+        def on_current_index(*args, **kwargs):
+            with index_lock:
+                if freshness.is_stale():
+                    rebuild_index()
+                return fn(*args, **kwargs)
+
+        return mcp.tool()(on_current_index)
+
+    # Build initial index
+    rebuild_index()
 
     # Register tools
-    @mcp.tool()
+    @index_tool
     def get_structure(max_depth: int | None = None) -> dict:
         """Get the hierarchical document structure.
 
@@ -185,7 +179,7 @@ def create_mcp_server(
             raise ValueError("max_depth must be non-negative")
         return index.get_structure(max_depth)
 
-    @mcp.tool()
+    @index_tool
     def get_section(path: str) -> dict | None:
         """Read the content of a specific section.
 
@@ -199,7 +193,10 @@ def create_mcp_server(
 
         Returns:
             Section data including 'path', 'title', 'content', 'location',
-            and 'format'. Returns dict with 'error' key if section not found.
+            'format' and 'hash'. Pass 'hash' as expected_hash to
+            update_section or insert_content to make sure the section did
+            not change in between. Returns dict with 'error' key if section
+            not found.
         """
         # The index uses paths without leading slash
         normalized_path = path.lstrip("/")
@@ -220,35 +217,11 @@ def create_mcp_server(
 
         # Read actual content from file
         try:
-            file_content = file_handler.read_file(section.source_location.file)
-            lines = file_content.splitlines()
-
-            start_line = section.source_location.line - 1  # Convert to 0-based
-            end_line = section.source_location.end_line
-            if end_line is None:
-                end_line = len(lines)
-
-            content = "\n".join(lines[start_line:end_line])
-
-            # Determine format
-            file_ext = section.source_location.file.suffix.lower()
-            doc_format = "asciidoc" if file_ext in (".adoc", ".asciidoc") else "markdown"
-
-            return {
-                "path": section.path,
-                "title": section.title,
-                "content": content,
-                "location": {
-                    "file": str(section.source_location.file),
-                    "start_line": section.source_location.line,
-                    "end_line": end_line,
-                },
-                "format": doc_format,
-            }
+            return service_read_section(section, file_handler)
         except FileReadError as e:
             return {"error": f"Failed to read section content: {e}"}
 
-    @mcp.tool()
+    @index_tool
     def get_sections_at_level(level: int) -> dict:
         """Get all sections at a specific nesting level.
 
@@ -283,22 +256,26 @@ def create_mcp_server(
             "count": len(sections),
         }
 
-    @mcp.tool()
+    @index_tool
     def search(
         query: str,
         scope: str | None = None,
         max_results: int = 20,
+        whole_word: bool = False,
     ) -> dict:
         """Search for content in the documentation.
 
-        Use this tool to find sections matching a search query.
-        Currently searches section titles.
+        Use this tool to find sections matching a search query. It searches
+        section titles and section content for substrings, ignoring case.
 
         Args:
             query: Search query string (case-insensitive by default).
             scope: Optional path prefix to limit search scope
                    (e.g., '/architecture' to search only in that section).
             max_results: Maximum number of results to return (default: 20).
+            whole_word: Match whole words only. Set this to True when you
+                        look up an identifier: 'R-021' then finds R-021 but
+                        not ADR-021 or CR-021.
 
         Returns:
             Search results with 'query', 'results' (list of matches with
@@ -320,6 +297,7 @@ def create_mcp_server(
             scope=scope,
             case_sensitive=False,
             max_results=max_results,
+            whole_word=whole_word,
         )
 
         return {
@@ -336,7 +314,7 @@ def create_mcp_server(
             "total_results": len(results),
         }
 
-    @mcp.tool()
+    @index_tool
     def get_elements(
         element_type: str | None = None,
         section_path: str | None = None,
@@ -409,7 +387,7 @@ def create_mcp_server(
             "count": len(element_dicts),
         }
 
-    @mcp.tool()
+    @index_tool
     def update_section(
         path: str,
         content: str,
@@ -429,14 +407,17 @@ def create_mcp_server(
             preserve_title: Whether to preserve the original section title
                             (default: True). Set to False to use the title from the
                             provided content (content must then include a title).
-            expected_hash: Optional hash for optimistic locking. If provided,
+            expected_hash: Optional section hash for optimistic locking, as
+                          returned by get_section or get_metadata. If provided,
                           the update will fail if the current content hash
                           doesn't match (indicating a conflicting modification).
 
         Returns:
-            Success status with 'success', 'path', 'location', 'previous_hash',
-            and 'new_hash' for optimistic locking support.
+            Success status with 'success', 'path', 'location', 'previous_hash'
+            and 'new_hash' (section hashes; 'new_hash' can be used as
+            expected_hash for the next update) and 'hash_scope'.
         """
+        refresh_before_write(path)
         result = service_update_section(
             index=index,
             file_handler=file_handler,
@@ -450,11 +431,12 @@ def create_mcp_server(
             rebuild_index()
         return result
 
-    @mcp.tool()
+    @index_tool
     def insert_content(
         path: str,
         position: str,
         content: str,
+        expected_hash: str | None = None,
     ) -> dict:
         """Insert content relative to a section.
 
@@ -465,120 +447,37 @@ def create_mcp_server(
         Args:
             path: Hierarchical path to the reference section using dot notation
                   (e.g., 'my-doc.introduction').
-            position: Where to insert - 'before' (before section start),
-                      'after' (after section end), or 'append' (at end of
-                      section, before children).
-            content: Content to insert.
+            position: Where to insert - 'before' (above the section heading),
+                      'after' or 'append' (below the section and all its
+                      child sections).
+            content: Content to insert. A blank line separates it from the
+                     text before and after it.
+            expected_hash: Optional hash of the reference section for
+                          optimistic locking, as returned by get_section or
+                          get_metadata. If provided, the insert will fail if
+                          the section changed.
 
         Returns:
-            Success status with 'success' and 'inserted_at' location.
+            Success status with 'success', 'inserted_at' (file and line of
+            the first inserted line), 'previous_hash' and 'new_hash'. These
+            two hashes cover the whole file ('hash_scope' is 'file'); they
+            cannot be used as expected_hash.
         """
-        if position not in ("before", "after", "append"):
-            return {
-                "success": False,
-                "error": f"Invalid position '{position}'. Use 'before', 'after', or 'append'.",
-            }
-
-        # The index uses paths without leading slash
-        normalized_path = path.lstrip("/")
-
-        section = index.get_section(normalized_path)
-        if section is None:
-            return {"success": False, "error": f"Section '{normalized_path}' not found"}
-
-        file_path = section.source_location.file
-        start_line = section.source_location.line
-
-        # Prepare content
-        insert_content = content
-        if not insert_content.endswith("\n"):
-            insert_content += "\n"
-
-        try:
-            file_content = file_handler.read_file(file_path)
-            # Compute hash of file before modification
-            previous_hash = compute_hash(file_content)
-
-            lines = file_content.splitlines(keepends=True)
-
-            # Issue #232: Helper functions for blank line handling
-            def next_line_is_heading(lines_list: list, next_idx: int) -> bool:
-                """Check if the next line is a heading."""
-                if 0 <= next_idx < len(lines_list):
-                    next_line = lines_list[next_idx].lstrip()
-                    return next_line.startswith("#") or next_line.startswith("=")
-                return False
-
-            def ensure_trailing_blank_line(text: str) -> str:
-                """Ensure content ends with a blank line (two newlines)."""
-                if not text.endswith("\n\n"):
-                    if text.endswith("\n"):
-                        return text + "\n"
-                    return text + "\n\n"
-                return text
-
-            # Check if content starts with a heading
-            stripped = insert_content.lstrip()
-            starts_with_heading = stripped.startswith("#") or stripped.startswith("=")
-
-            if position == "before":
-                insert_line = start_line
-                # Issue #232: Add blank line before heading if needed
-                next_line_idx = start_line - 1  # 0-based index
-                if next_line_is_heading(lines, next_line_idx):
-                    insert_content = ensure_trailing_blank_line(insert_content)
-                new_lines = lines[: start_line - 1] + [insert_content] + lines[start_line - 1 :]
-            elif position == "after":
-                # Issue #229: Insert after the section AND all its children
-                after_line = _get_section_append_line(section, index, file_handler)
-                insert_line = after_line + 1
-                # Issue #232: Add blank line before heading if previous line not blank
-                if starts_with_heading and after_line > 0:
-                    prev_line = lines[after_line - 1] if after_line <= len(lines) else ""
-                    if prev_line.strip():
-                        insert_content = "\n" + insert_content
-                # Issue #244: Add blank line after content if next line is a heading
-                next_line_idx = after_line
-                if next_line_is_heading(lines, next_line_idx):
-                    insert_content = ensure_trailing_blank_line(insert_content)
-                new_lines = lines[:after_line] + [insert_content] + lines[after_line:]
-            else:  # append
-                # Issue #229: Append after all descendants
-                append_line = _get_section_append_line(section, index, file_handler)
-                insert_line = append_line
-                # Issue #232: Add blank line before heading if previous line not blank
-                if starts_with_heading and append_line > 0:
-                    prev_line = lines[append_line - 1] if append_line <= len(lines) else ""
-                    if prev_line.strip():
-                        insert_content = "\n" + insert_content
-                # Add blank line after content if next line is a heading
-                next_line_idx = append_line
-                if next_line_is_heading(lines, next_line_idx) and not starts_with_heading:
-                    insert_content = ensure_trailing_blank_line(insert_content)
-                new_lines = lines[: append_line - 1] + [insert_content] + lines[append_line - 1 :]
-
-            new_file_content = "".join(new_lines)
-            # Compute hash of file after modification
-            new_hash = compute_hash(new_file_content)
-
-            file_handler.write_file(file_path, new_file_content)
-
-            # Rebuild index to reflect file changes
+        refresh_before_write(path)
+        result = service_insert_content(
+            index=index,
+            file_handler=file_handler,
+            path=path,
+            position=position,
+            content=content,
+            expected_hash=expected_hash,
+        )
+        # Rebuild index to reflect file changes if insert was successful
+        if result.get("success", False):
             rebuild_index()
+        return result
 
-            return {
-                "success": True,
-                "inserted_at": {
-                    "file": str(file_path),
-                    "line": insert_line,
-                },
-                "previous_hash": previous_hash,
-                "new_hash": new_hash,
-            }
-        except (FileReadError, FileWriteError) as e:
-            return {"success": False, "error": f"Failed to insert content: {e}"}
-
-    @mcp.tool()
+    @index_tool
     def get_metadata(path: str | None = None) -> dict:
         """Get metadata about the project or a specific section.
 
@@ -594,14 +493,15 @@ def create_mcp_server(
             For project: 'path' (null), 'total_files', 'total_sections',
             'total_words', 'last_modified', 'formats'.
             For section: 'path', 'title', 'file', 'word_count',
-            'last_modified', 'subsection_count'.
+            'last_modified', 'subsection_count', 'hash' (pass it as
+            expected_hash to update_section or insert_content).
         """
         if path is None:
             return get_project_metadata(index)
         else:
-            return get_section_metadata(index, path)
+            return get_section_metadata(index, path, file_handler)
 
-    @mcp.tool()
+    @index_tool
     def get_dependencies() -> dict:
         """Get include dependencies between documentation files.
 
@@ -614,7 +514,7 @@ def create_mcp_server(
         """
         return index.get_dependencies()
 
-    @mcp.tool()
+    @index_tool
     def validate_structure() -> dict:
         """Validate the document structure.
 

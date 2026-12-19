@@ -37,6 +37,7 @@ Development happens on a fork to keep `upstream/main` stable for `uv tool instal
    - MAJOR: Breaking changes (e.g., 1.0.0 → 2.0.0)
    - MINOR: New features, backwards-compatible (e.g., 0.4.0 → 0.5.0)
    - PATCH: Bug fixes only (e.g., 0.4.0 → 0.4.1)
+   - Below 1.0.0, breaking changes bump the MINOR version (e.g., 0.4.0 → 0.5.0). 1.0.0 is a deliberate decision: it declares paths, section boundaries and tool interfaces stable. List breaking changes in the PR description.
 
    **Update these files:**
    1. `pyproject.toml` - line 3: `version = "X.Y.Z"`
@@ -300,12 +301,12 @@ _Updated by `/risk-mitigate` on 2026-02-11_
 | CI Build & Unit Tests | ✅ Vorhanden | GitHub Actions (`.github/workflows/test.yml`), 713 tests with coverage |
 | **Tier 2 — Extended Assurance** | | |
 | SAST | ✅ Eingerichtet | CodeQL security-extended (commit fead47e) |
-| AI Code Review | ✅ Vorhanden | `.github/workflows/claude-code-review.yml` |
+| AI Code Review | ⚠️ Manuell | On demand in a Claude Code session; the workflow `claude-code-review.yml` was removed on 2026-12-19 |
 | Property-Based Tests | ✅ Eingerichtet | Hypothesis (`tests/test_property_based.py`, commit 87a965d) |
 | SonarQube Quality Gate | ✅ Eingerichtet | SonarCloud (`.github/workflows/sonarcloud.yml`, commit fb4c8ad) |
 | Sampling Review (~20%) | ✅ Eingerichtet | `.github/PR_REVIEW_POLICY.md` (commit efb868f) |
 
-**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 5/5 (100%)** ✅
+**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 4/5 (80%)** — AI Code Review is no longer automated
 
 **Security fixes applied**: cryptography>=46.0.5, pip 26.0.1 (commit 7766e90)
 
@@ -337,12 +338,12 @@ _Updated by `/risk-mitigate` on 2026-02-11_
 | CI Build & Unit Tests | ✅ Vorhanden | GitHub Actions (`.github/workflows/test.yml`), 713 tests with coverage |
 | **Tier 2 — Extended Assurance** | | |
 | SAST | ✅ Eingerichtet | CodeQL security-extended (commit fead47e) |
-| AI Code Review | ✅ Vorhanden | `.github/workflows/claude-code-review.yml` |
+| AI Code Review | ⚠️ Manuell | On demand in a Claude Code session; the workflow `claude-code-review.yml` was removed on 2026-12-19 |
 | Property-Based Tests | ✅ Eingerichtet | Hypothesis (`tests/test_property_based.py`, commit 87a965d) |
 | SonarQube Quality Gate | ✅ Eingerichtet | SonarCloud (`.github/workflows/sonarcloud.yml`, commit fb4c8ad) |
 | Sampling Review (~20%) | ✅ Eingerichtet | `.github/PR_REVIEW_POLICY.md` (commit efb868f) |
 
-**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 5/5 (100%)** ✅
+**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 4/5 (80%)** — AI Code Review is no longer automated
 
 **Security fixes applied**: cryptography>=46.0.5, pip 26.0.1 (commit 7766e90)
 

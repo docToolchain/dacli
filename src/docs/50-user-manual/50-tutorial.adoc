@@ -332,14 +332,21 @@ Output:
 }
 ----
 
-Use optimistic locking to prevent concurrent edit conflicts:
+Use optimistic locking to prevent concurrent edit conflicts. `section` and `metadata` return the hash of a section; pass it as `--expected-hash`:
 
 [source,bash]
 ----
+dacli --docs-root /path/to/docs --format json section introduction
+# {..., "hash": "a1b2c3d4"}
+
 dacli --docs-root /path/to/docs update introduction \
   --content "New content..." \
   --expected-hash a1b2c3d4
 ----
+
+The update fails with a hash conflict if the section changed since you read it.
+
+TIP: `--content` converts `\n` and `\t` into newline and tab. For content that contains these sequences literally, such as source code examples, pass `--raw` or pipe the content through stdin with `--content -`.
 
 === Example 10: Inserting New Content
 
@@ -366,9 +373,11 @@ Output:
 ----
 
 Position options:
-- `before` - Insert before the section
-- `after` - Insert after the section
-- `append` - Append at the end of the section (before children)
+- `before` - Insert above the section heading
+- `after` - Insert below the section and all its child sections
+- `append` - Insert at the end of the section, below all child sections
+
+dacli puts a blank line between the inserted content and the text around it.
 
 == Output Formats
 

@@ -5,6 +5,8 @@ Provides shared logic for CLI and MCP metadata operations.
 
 from datetime import UTC, datetime
 
+from dacli.file_handler import FileReadError, FileSystemHandler
+from dacli.services.content_service import compute_section_hash
 from dacli.structure_index import StructureIndex
 
 
@@ -60,12 +62,16 @@ def get_project_metadata(index: StructureIndex) -> dict:
     }
 
 
-def get_section_metadata(index: StructureIndex, path: str) -> dict:
+def get_section_metadata(
+    index: StructureIndex, path: str, file_handler: FileSystemHandler | None = None
+) -> dict:
     """Get section-level metadata.
 
     Args:
         index: The structure index to query.
         path: Hierarchical path to the section.
+        file_handler: File system handler for I/O. Pass the handler that the
+            other operations use; a new one is created if omitted.
 
     Returns:
         Dictionary with:
@@ -75,6 +81,8 @@ def get_section_metadata(index: StructureIndex, path: str) -> dict:
         - word_count: Word count in section
         - last_modified: ISO timestamp of file modification
         - subsection_count: Number of direct children
+        - hash: Section hash to pass as expected_hash (Issue #299),
+          None if the file cannot be read
 
         Or error dict if section not found:
         - error: Error message
@@ -99,6 +107,12 @@ def get_section_metadata(index: StructureIndex, path: str) -> dict:
     # Count subsections
     subsection_count = len(section.children)
 
+    # Section hash for optimistic locking (Issue #299)
+    try:
+        section_hash = compute_section_hash(section, file_handler or FileSystemHandler())
+    except FileReadError:
+        section_hash = None
+
     return {
         "path": normalized_path,
         "title": section.title,
@@ -106,4 +120,5 @@ def get_section_metadata(index: StructureIndex, path: str) -> dict:
         "word_count": word_count,
         "last_modified": last_modified,
         "subsection_count": subsection_count,
+        "hash": section_hash,
     }

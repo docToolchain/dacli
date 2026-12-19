@@ -89,7 +89,7 @@ def build_index(
             _find_cycles(adoc_file.resolve(), [])
 
         for circ_file in circular_files:
-            message = f"Circular include detected: {circ_file.name} " f"is part of an include cycle"
+            message = f"Circular include detected: {circ_file.name} is part of an include cycle"
             circular_include_errors.append(
                 {
                     "file": circ_file,

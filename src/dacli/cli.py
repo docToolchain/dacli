@@ -18,8 +18,10 @@ Commands (with aliases):
     insert             Insert content relative to a section
 """
 
+import codecs
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -27,13 +29,18 @@ import click
 
 from dacli import __version__
 from dacli.asciidoc_parser import AsciidocStructureParser
-from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
-from dacli.markdown_parser import MarkdownStructureParser
+from dacli.file_handler import FileReadError, FileSystemHandler
 from dacli.index_builder import build_index
+from dacli.markdown_parser import MarkdownStructureParser
 from dacli.services import (
-    compute_hash,
     get_project_metadata,
     get_section_metadata,
+)
+from dacli.services import (
+    insert_content as service_insert_content,
+)
+from dacli.services import (
+    read_section as service_read_section,
 )
 from dacli.services import (
     update_section as service_update_section,
@@ -41,8 +48,7 @@ from dacli.services import (
 from dacli.services import (
     validate_structure as service_validate_structure,
 )
-from dacli.services.content_service import _get_section_end_line
-from dacli.structure_index import Section, StructureIndex
+from dacli.structure_index import StructureIndex
 
 
 def _process_escape_sequences(content: str) -> str:
@@ -70,57 +76,44 @@ def _process_escape_sequences(content: str) -> str:
     )
 
 
-def _get_section_append_line(
-    section: Section,
-    index: StructureIndex,
-    file_handler: FileSystemHandler,
-) -> int:
-    """Get the line number where content should be appended (after all descendants).
+def _write_exit_code(error: str) -> int:
+    """Map the error message of a failed update or insert to an exit code.
 
-    For 'append' position, we need to find the end of the last descendant section,
-    not just the end of the section's own content.
+    Only a missing section is "path not found". A missing file is a write
+    error, although its message contains "not found" too.
+    """
+    if error.startswith("Section '") and error.endswith("' not found"):
+        return EXIT_PATH_NOT_FOUND
+    if error.startswith("Hash conflict"):
+        return EXIT_ERROR
+    return EXIT_WRITE_ERROR
+
+
+# Issue #301: One description of how --content is read, shown by insert and update
+CONTENT_HELP = (
+    "{subject}. The sequences \\n, \\t and \\r become newline, tab and carriage "
+    "return; write \\\\ for a literal backslash or pass --raw. "
+    "Use '--content -' to read the content verbatim from stdin "
+    "(best for multi-line content and code)."
+)
+RAW_HELP = "Take --content literally: do not convert \\n, \\t and \\r"
+
+
+def _resolve_content(content: str, raw: bool) -> str:
+    """Turn the --content argument into the text to write.
 
     Args:
-        section: The parent section to append to
-        index: Structure index for finding related sections
-        file_handler: File handler for reading files
+        content: Value of --content. "-" means: read stdin verbatim.
+        raw: If True, do not process escape sequences (Issue #301).
 
     Returns:
-        The line number where content should be inserted (1-based)
+        The content to write.
     """
-    file_path = section.source_location.file
-    all_sections = index.get_sections_by_file(file_path)
-
-    # Find all descendants (sections whose path starts with parent path)
-    # Issue #197: Handle both ":" separator (doc:section) and "." (section.subsection)
-    parent_path = section.path
-    descendants = []
-    for s in all_sections:
-        # Skip the parent itself
-        if s.path == parent_path:
-            continue
-        # Check if this is a descendant
-        # Level 1 children use ":" separator (e.g., "doc:child")
-        # Nested children use "." separator (e.g., "doc:child.grandchild")
-        if parent_path == "":
-            # Root document - all sections are descendants
-            if s.path != "":
-                descendants.append(s)
-        elif s.path.startswith(parent_path + ":") or s.path.startswith(parent_path + "."):
-            descendants.append(s)
-
-    if not descendants:
-        # No children, use section's own end line
-        return _get_section_end_line(section, file_path, file_handler)
-
-    # Find the descendant with the highest end line
-    max_end_line = _get_section_end_line(section, file_path, file_handler)
-    for desc in descendants:
-        desc_end = _get_section_end_line(desc, file_path, file_handler)
-        if desc_end > max_end_line:
-            max_end_line = desc_end
-
-    return max_end_line
+    if content == "-":
+        return sys.stdin.read()
+    if raw:
+        return content
+    return _process_escape_sequences(content)
 
 
 # Exit codes as specified in 06_cli_specification.adoc
@@ -172,17 +165,16 @@ class GlobalOptionHintCommand(click.Command):
     def parse_args(self, ctx, args):
         try:
             return super().parse_args(ctx, args)
-        except click.UsageError as e:
-            error_msg = str(e)
-            if "No such option:" in error_msg:
-                for opt in GLOBAL_OPTIONS:
-                    if opt in error_msg:
-                        raise click.UsageError(
-                            f"No such option: {opt}\n\n"
-                            f"Hint: --format, --pretty, and --verbose are global options.\n"
-                            f"Place them before the command: "
-                            f"dacli {opt} ... {ctx.info_name} ..."
-                        ) from e
+        except click.NoSuchOption as e:
+            # Ask the exception, not its message: Click reworded the message in 8.5.
+            opt = e.option_name
+            if opt in GLOBAL_OPTIONS:
+                raise click.UsageError(
+                    f"No such option: {opt}\n\n"
+                    f"Hint: --format, --pretty, and --verbose are global options.\n"
+                    f"Place them before the command: "
+                    f"dacli {opt} ... {ctx.info_name} ..."
+                ) from e
             raise
 
 
@@ -210,7 +202,7 @@ class AliasedGroup(click.Group):
                 suggestion = self._get_suggestion(cmd_name)
                 if suggestion:
                     raise click.UsageError(
-                        f"No such command '{cmd_name}'.\n\n" f"Did you mean: {suggestion}"
+                        f"No such command '{cmd_name}'.\n\nDid you mean: {suggestion}"
                     ) from e
             raise
 
@@ -300,21 +292,66 @@ class CliContext:
         )
 
 
+def _use_utf8_output() -> None:
+    """Write UTF-8 to stdout and stderr, whatever the platform default is.
+
+    Issue #303: Output with real non-ASCII characters needs a stream that can
+    carry them. A user who chose an encoding with PYTHONIOENCODING keeps it.
+    """
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            # backslashreplace: a lone surrogate (from a file name or an
+            # argument that is not valid UTF-8) is written as an escape
+            # instead of raising UnicodeEncodeError.
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass  # Replaced or detached stream: leave it as it is
+
+
+def _stdout_is_utf8() -> bool:
+    """Check whether stdout can carry every Unicode character."""
+    try:
+        return codecs.lookup(sys.stdout.encoding).name == "utf-8"
+    except (AttributeError, LookupError, TypeError):
+        return False
+
+
+def _is_valid_unicode(text: str) -> bool:
+    """Check that text holds no lone surrogates, which no stream can encode."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def format_output(ctx: CliContext, data: dict) -> str:
-    """Format output data according to the specified format."""
-    if ctx.output_format == "json":
-        if ctx.pretty:
-            return json.dumps(data, indent=2, default=str)
-        return json.dumps(data, default=str)
-    elif ctx.output_format == "yaml":
+    """Format output data according to the specified format.
+
+    Issue #303: Non-ASCII characters are written as they are when stdout is
+    UTF-8. Only on other encodings do JSON and YAML fall back to escapes.
+    """
+    if ctx.output_format == "text":
+        return _format_as_text(data)
+
+    def render(keep_unicode: bool) -> str:
+        indent = 2 if ctx.pretty else None
+        if ctx.output_format == "json":
+            return json.dumps(data, indent=indent, default=str, ensure_ascii=not keep_unicode)
         try:
             import yaml
 
-            return yaml.dump(data, default_flow_style=False)
+            return yaml.dump(data, default_flow_style=False, allow_unicode=keep_unicode)
         except ImportError:
-            return json.dumps(data, indent=2, default=str)
-    else:  # text
-        return _format_as_text(data)
+            return json.dumps(data, indent=2, default=str, ensure_ascii=not keep_unicode)
+
+    if not _stdout_is_utf8():
+        return render(keep_unicode=False)
+    output = render(keep_unicode=True)
+    # Lone surrogates cannot be encoded; the escaped form can always be written.
+    return output if _is_valid_unicode(output) else render(keep_unicode=False)
 
 
 def _format_as_text(data: dict, indent: int = 0) -> str:
@@ -404,6 +441,7 @@ def cli(
     Access documentation structure, content, and metadata from the command line.
     Designed for LLM integration via bash/shell commands.
     """
+    _use_utf8_output()
     ctx.obj = CliContext(
         docs_root,
         output_format,
@@ -483,30 +521,7 @@ def section(ctx: CliContext, path: str):
         sys.exit(EXIT_PATH_NOT_FOUND)
 
     try:
-        file_content = ctx.file_handler.read_file(section_obj.source_location.file)
-        lines = file_content.splitlines()
-
-        start_line = section_obj.source_location.line - 1
-        end_line = section_obj.source_location.end_line
-        if end_line is None:
-            end_line = len(lines)
-
-        content = "\n".join(lines[start_line:end_line])
-
-        file_ext = section_obj.source_location.file.suffix.lower()
-        doc_format = "asciidoc" if file_ext in (".adoc", ".asciidoc") else "markdown"
-
-        result = {
-            "path": section_obj.path,
-            "title": section_obj.title,
-            "content": content,
-            "location": {
-                "file": str(section_obj.source_location.file),
-                "start_line": section_obj.source_location.line,
-                "end_line": end_line,
-            },
-            "format": doc_format,
-        }
+        result = service_read_section(section_obj, ctx.file_handler)
         click.echo(format_output(ctx, result))
     except FileReadError as e:
         click.echo(format_output(ctx, {"error": f"Failed to read section: {e}"}))
@@ -553,6 +568,7 @@ Examples:
   dacli search "authentication"              # Search all docs
   dacli search "API" --scope api             # Search within 'api' section
   dacli search "error" --limit 5             # Limit results
+  dacli search "R-021" --word                # Whole word: not ADR-021
   dacli --format json s "database"           # JSON output using alias
 """
 )
@@ -561,9 +577,20 @@ Examples:
 @click.option(
     "--max-results", "--limit", type=int, default=20, help="Maximum results to return (default: 20)"
 )
+@click.option(
+    "--word",
+    "whole_word",
+    is_flag=True,
+    default=False,
+    help="Match whole words only: 'R-021' finds R-021 but not ADR-021",
+)
 @pass_context
-def search(ctx: CliContext, query: str, scope: str | None, max_results: int):
-    """Search for content in the documentation."""
+def search(ctx: CliContext, query: str, scope: str | None, max_results: int, whole_word: bool):
+    """Search for content in the documentation.
+
+    Matches substrings of titles and content, ignoring case. Use --word to
+    look up an identifier such as R-021 or ADR-7 exactly.
+    """
     # Validate max_results is non-negative (Issue #249)
     if max_results < 0:
         raise click.BadParameter(
@@ -592,6 +619,7 @@ def search(ctx: CliContext, query: str, scope: str | None, max_results: int):
         scope=scope,
         case_sensitive=False,
         max_results=max_results,
+        whole_word=whole_word,
     )
     result = {
         "query": query,
@@ -711,7 +739,7 @@ def metadata(ctx: CliContext, path: str | None):
     if path is None:
         result = get_project_metadata(ctx.index)
     else:
-        result = get_section_metadata(ctx.index, path)
+        result = get_section_metadata(ctx.index, path, ctx.file_handler)
         if "error" in result:
             click.echo(format_output(ctx, result))
             sys.exit(EXIT_PATH_NOT_FOUND)
@@ -737,23 +765,30 @@ def validate(ctx: CliContext):
 
 @cli.command()
 @click.argument("path")
-@click.option("--content", required=True, help="New section content")
+@click.option("--content", required=True, help=CONTENT_HELP.format(subject="New section content"))
+@click.option("--raw", is_flag=True, default=False, help=RAW_HELP)
 @click.option("--no-preserve-title", is_flag=True, help="Don't preserve original title")
-@click.option("--expected-hash", default=None, help="Hash for optimistic locking")
+@click.option(
+    "--expected-hash",
+    default=None,
+    help="Section hash from 'section' or 'metadata'; the update fails if the section changed",
+)
 @pass_context
 def update(
-    ctx: CliContext, path: str, content: str, no_preserve_title: bool, expected_hash: str | None
+    ctx: CliContext,
+    path: str,
+    content: str,
+    raw: bool,
+    no_preserve_title: bool,
+    expected_hash: str | None,
 ):
-    """Update the content of a section."""
-    # CLI-specific: read from stdin if "-", otherwise process escape sequences
-    if content == "-":
-        processed_content = sys.stdin.read()
-    else:
-        processed_content = _process_escape_sequences(content)
+    """Update the content of a section.
 
-    # Issue #250: Warn when content is empty/whitespace-only
-    if not processed_content.strip():
-        click.echo("Warning: Section content will be cleared.", err=True)
+    For a safe read-modify-write cycle, read the section first and pass its
+    'hash' as --expected-hash. The result's 'new_hash' is the section hash
+    after the update.
+    """
+    processed_content = _resolve_content(content, raw)
 
     result = service_update_section(
         index=ctx.index,
@@ -763,15 +798,16 @@ def update(
         preserve_title=not no_preserve_title,
         expected_hash=expected_hash,
     )
+
+    # Issue #250: Warn when content is empty/whitespace-only.
+    # Issue #299: Only when the section was written, not after a failed check.
+    if result.get("success", False) and not processed_content.strip():
+        click.echo("Warning: Section content will be cleared.", err=True)
+
     click.echo(format_output(ctx, result))
 
     if not result.get("success", False):
-        if "not found" in result.get("error", ""):
-            sys.exit(EXIT_PATH_NOT_FOUND)
-        elif "Hash conflict" in result.get("error", ""):
-            sys.exit(EXIT_ERROR)
-        else:
-            sys.exit(EXIT_WRITE_ERROR)
+        sys.exit(_write_exit_code(result.get("error", "")))
 
 
 @cli.command()
@@ -782,107 +818,42 @@ def update(
     type=click.Choice(["before", "after", "append"]),
     help="Where to insert: before, after, or append",
 )
-@click.option("--content", required=True, help="Content to insert")
+@click.option("--content", required=True, help=CONTENT_HELP.format(subject="Content to insert"))
+@click.option("--raw", is_flag=True, default=False, help=RAW_HELP)
+@click.option(
+    "--expected-hash",
+    default=None,
+    help="Section hash from 'section' or 'metadata'; the insert fails if the section changed",
+)
 @pass_context
-def insert(ctx: CliContext, path: str, position: str, content: str):
-    """Insert content relative to a section."""
-    normalized_path = path.lstrip("/")
+def insert(
+    ctx: CliContext,
+    path: str,
+    position: str,
+    content: str,
+    raw: bool,
+    expected_hash: str | None,
+):
+    """Insert content relative to a section.
 
-    section_obj = ctx.index.get_section(normalized_path)
-    if section_obj is None:
-        result = {"success": False, "error": f"Section '{normalized_path}' not found"}
-        click.echo(format_output(ctx, result))
-        sys.exit(EXIT_PATH_NOT_FOUND)
+    A blank line separates the inserted content from the text around it.
+    The hashes in the result cover the whole file (hash_scope: file); they
+    cannot be used as --expected-hash.
+    """
+    insert_content = _resolve_content(content, raw)
 
-    file_path = section_obj.source_location.file
-    start_line = section_obj.source_location.line
-    # Note: end_line is computed dynamically by _get_section_append_line for 'after'/'append'
+    result = service_insert_content(
+        index=ctx.index,
+        file_handler=ctx.file_handler,
+        path=path,
+        position=position,
+        content=insert_content,
+        expected_hash=expected_hash,
+    )
+    click.echo(format_output(ctx, result))
 
-    # Process content: read from stdin if "-", otherwise process escape sequences
-    if content == "-":
-        insert_content = sys.stdin.read()
-    else:
-        insert_content = _process_escape_sequences(content)
-    if not insert_content.endswith("\n"):
-        insert_content += "\n"
-
-    try:
-        file_content = ctx.file_handler.read_file(file_path)
-        previous_hash = compute_hash(file_content)
-        lines = file_content.splitlines(keepends=True)
-
-        # Ensure blank line before headings when inserting after content
-        stripped_insert = insert_content.lstrip()
-        starts_with_heading = stripped_insert.startswith("#") or stripped_insert.startswith("=")
-
-        def next_line_is_heading(lines: list, next_idx: int) -> bool:
-            """Check if the line at next_idx starts with a heading marker."""
-            if next_idx < len(lines):
-                next_line = lines[next_idx].lstrip()
-                return next_line.startswith("#") or next_line.startswith("=")
-            return False
-
-        def ensure_trailing_blank_line(content: str) -> str:
-            """Ensure content ends with a blank line (two newlines)."""
-            if not content.endswith("\n\n"):
-                if content.endswith("\n"):
-                    return content + "\n"
-                return content + "\n\n"
-            return content
-
-        if position == "before":
-            insert_line = start_line
-            # Issue #216: Always add blank line before a heading
-            next_line_idx = start_line - 1  # 0-based index
-            if next_line_is_heading(lines, next_line_idx):
-                insert_content = ensure_trailing_blank_line(insert_content)
-            new_lines = lines[: start_line - 1] + [insert_content] + lines[start_line - 1 :]
-        elif position == "after":
-            # Issue #223: Insert after the section AND all its children
-            # Use _get_section_append_line to find the end of all descendants
-            after_line = _get_section_append_line(section_obj, ctx.index, ctx.file_handler)
-            insert_line = after_line + 1
-            # Add blank line before headings if previous line is not blank
-            if starts_with_heading and after_line > 0:
-                prev_line = lines[after_line - 1] if after_line <= len(lines) else ""
-                if prev_line.strip():
-                    insert_content = "\n" + insert_content
-            # Add blank line after content if next line is a heading
-            # 0-based index (after_line is 1-based, so lines[after_line] is the next line)
-            next_line_idx = after_line
-            if next_line_is_heading(lines, next_line_idx) and not starts_with_heading:
-                insert_content = ensure_trailing_blank_line(insert_content)
-            new_lines = lines[:after_line] + [insert_content] + lines[after_line:]
-        else:  # append - insert after all descendants
-            append_line = _get_section_append_line(section_obj, ctx.index, ctx.file_handler)
-            insert_line = append_line + 1
-            # Add blank line before headings if previous line is not blank
-            if starts_with_heading and append_line > 0:
-                prev_line = lines[append_line - 1] if append_line <= len(lines) else ""
-                if prev_line.strip():
-                    insert_content = "\n" + insert_content
-            # Add blank line after content if next line is a heading
-            next_line_idx = append_line  # 0-based index
-            if next_line_is_heading(lines, next_line_idx) and not starts_with_heading:
-                insert_content = ensure_trailing_blank_line(insert_content)
-            new_lines = lines[:append_line] + [insert_content] + lines[append_line:]
-
-        new_file_content = "".join(new_lines)
-        new_hash = compute_hash(new_file_content)
-
-        ctx.file_handler.write_file(file_path, new_file_content)
-
-        result = {
-            "success": True,
-            "inserted_at": {"file": str(file_path), "line": insert_line},
-            "previous_hash": previous_hash,
-            "new_hash": new_hash,
-        }
-        click.echo(format_output(ctx, result))
-    except (FileReadError, FileWriteError) as e:
-        result = {"success": False, "error": f"Failed to insert: {e}"}
-        click.echo(format_output(ctx, result))
-        sys.exit(EXIT_WRITE_ERROR)
+    if not result.get("success", False):
+        sys.exit(_write_exit_code(result.get("error", "")))
 
 
 if __name__ == "__main__":

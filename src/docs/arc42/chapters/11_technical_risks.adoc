@@ -36,7 +36,7 @@ Technical debt consists of design or implementation choices that are expedient i
 |===
 | Item | Description | Consequence / Repayment Strategy
 | **Custom Parser (ADR-005)** | Building a custom parser is a significant undertaking and creates a complex component that must be maintained. | **Consequence**: High maintenance cost. **Repayment**: As AsciiDoc parsing libraries in Python mature, periodically re-evaluate whether this component can be replaced with a standard, community-maintained library.
-| **No File Watching** | The in-memory index (ADR-002) does not automatically update if files are changed externally (e.g., by a user in a text editor). | **Consequence**: The index can become stale, leading to incorrect data being served. **Repayment**: Implement a file-watching mechanism that triggers a re-indexing of changed files. This was deferred to reduce initial complexity.
+| **No File Watching** | The MCP server does not watch the file system. Instead, it compares size and modification time of all indexed files before every tool call and rebuilds the whole index if a file was changed, added or removed (see "Index Consistency" in chapter 8). | **Consequence**: The index is never stale when a tool uses it, but every tool call pays for a directory scan, and one changed file causes a full rebuild. **Repayment**: A file watcher with incremental re-indexing (https://github.com/docToolchain/dacli/issues/15[#15]) would remove both costs. It is an optimization, no longer a correctness measure.
 |===
 
 === Technical Debt Tracking

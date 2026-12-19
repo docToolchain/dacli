@@ -57,6 +57,7 @@ Container_Boundary(mcp_boundary, "MCP Server [Container: Python, FastMCP]") {
     Component(services_mcp, "Service Layer", "Python", "Shared business logic: content, validation, metadata services.")
     Component(parser_mcp, "Document Parsers", "Python", "Parses AsciiDoc/Markdown files, resolves includes, builds AST with line numbers.")
     Component(index_mcp, "Structure Index", "Python", "In-memory hierarchical structure for fast lookups.")
+    Component(freshness_mcp, "Index Freshness", "Python", "Detects changed, new and removed documentation files.")
     Component(fs_handler_mcp, "File System Handler", "Python", "Performs atomic read/write operations with backup strategy (ADR-004).")
 }
 
@@ -64,8 +65,11 @@ ContainerDb(file_system, "Documentation Files", "File System", "AsciiDoc and Mar
 
 Rel(mcp_tools, services_mcp, "Delegates to")
 Rel(mcp_tools, index_mcp, "Queries structure and elements")
+Rel(mcp_tools, freshness_mcp, "Asks before every tool call")
+Rel(freshness_mcp, file_system, "Reads file state", "stat, SHA-256")
 Rel(services_mcp, fs_handler_mcp, "Reads/Writes content via")
-Rel(index_mcp, parser_mcp, "Is built by during initialization")
+Rel(services_mcp, parser_mcp, "Re-parses a written file via")
+Rel(index_mcp, parser_mcp, "Is built by, at start and after a change")
 Rel(parser_mcp, fs_handler_mcp, "Reads files via")
 Rel(fs_handler_mcp, file_system, "Reads/Writes", "File I/O")
 @enduml
@@ -181,7 +185,7 @@ The following table maps components to the MCP tools:
 | get_structure, get_section, get_sections_at_level, search, get_elements, get_metadata, validate_structure, update_section, insert_content, get_dependencies
 
 | **Service Layer**
-| Shared business logic for content manipulation, validation, metadata
+| Shared business logic for reading, updating and inserting content, validation, metadata. CLI and MCP share one implementation of each operation.
 | (Internal - used by both CLI and MCP)
 
 | **Document Parsers**
@@ -191,6 +195,10 @@ The following table maps components to the MCP tools:
 | **Structure Index**
 | In-memory index for fast lookups of sections and elements
 | (Internal - supports all read operations)
+
+| **Index Freshness**
+| Remember the state of the indexed files (modification time, size, content hash) and report when the index no longer matches the disk
+| (Internal - MCP server only; the CLI builds its index anew for every command)
 
 | **File System Handler**
 | Atomic file read/write operations with backup strategy

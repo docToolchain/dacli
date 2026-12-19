@@ -7,6 +7,7 @@ AC-ADOC-06, AC-ADOC-07), and cross-references (AC-ADOC-08).
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +52,22 @@ TABLE_DELIMITER_PATTERN = re.compile(r"^\|===$")
 IMAGE_PATTERN = re.compile(r"^image::(.+?)\[(.*)?\]$")
 ADMONITION_PATTERN = re.compile(r"^(NOTE|TIP|IMPORTANT|WARNING|CAUTION):\s*(.*)$")
 
+# Block metadata that belongs to the block below it (Issue #297):
+# block anchors ([[id]]), block attribute lines ([#id], [appendix], [source,python])
+# and block titles (.Title)
+BLOCK_METADATA_PATTERN = re.compile(r"^(\[.*\]|\.[^\s.].*)\s*$")
+
+# Lines the preprocessor consumes; a new block can start below them
+PREPROCESSOR_DIRECTIVE_PATTERN = re.compile(r"^(include|ifdef|ifndef|ifeval|endif)::.*\[.*\]\s*$")
+
+# Block form of a conditional: ifdef::attr[] ... endif::[]. The single-line
+# form ifdef::attr[text] is content, not a block.
+CONDITIONAL_OPEN_PATTERN = re.compile(r"^(?:(?:ifdef|ifndef)::[^\[\]]*\[\]|ifeval::\[.*\])\s*$")
+CONDITIONAL_CLOSE_PATTERN = re.compile(r"^endif::[^\[\]]*\[\]\s*$")
+
+# A line comment (//// is a block delimiter, not a comment line)
+LINE_COMMENT_PATTERN = re.compile(r"^//(?!/).*$")
+
 # Conditional block patterns (Issue #14)
 # ifdef::attr[] or ifdef::attr[inline content]
 IFDEF_PATTERN = re.compile(r"^ifdef::([a-zA-Z0-9_-]+)\[(.*)\]$")
@@ -66,6 +83,139 @@ XREF_PATTERN = re.compile(r"<<([^,>]+)(?:,([^>]+))?>>", re.MULTILINE)
 UNORDERED_LIST_PATTERN = re.compile(r"^\*+\s+.+$")
 ORDERED_LIST_PATTERN = re.compile(r"^\.+\s+.+$")
 DESCRIPTION_LIST_PATTERN = re.compile(r"^.+::(\s+.+)?$")
+
+
+def is_block_metadata_line(line: str) -> bool:
+    """Check whether a line looks like block metadata.
+
+    Whether it is metadata depends on where it stands: see heading_block_start.
+
+    Args:
+        line: A single line of AsciiDoc source
+
+    Returns:
+        True for [[anchor]], [#id], [attribute,list] and .Title lines
+    """
+    return BLOCK_METADATA_PATTERN.match(line) is not None
+
+
+def _new_block_can_start_after(line: str) -> bool:
+    """Check whether the line below this one starts a new block.
+
+    True after a blank line, a block or table delimiter, a heading and a
+    preprocessor directive. False after ordinary text: the next line then
+    continues that paragraph.
+    """
+    return (
+        not line.strip()
+        or BLOCK_DELIMITER_PATTERN.match(line) is not None
+        or TABLE_DELIMITER_PATTERN.match(line) is not None
+        or SECTION_PATTERN.match(line) is not None
+        or PREPROCESSOR_DIRECTIVE_PATTERN.match(line) is not None
+    )
+
+
+def _belongs_to_heading_below(line: str) -> bool:
+    """Check whether a line directly above a heading may be part of its block."""
+    return (
+        is_block_metadata_line(line)
+        or LINE_COMMENT_PATTERN.match(line) is not None
+        or CONDITIONAL_OPEN_PATTERN.match(line) is not None
+    )
+
+
+def heading_block_start(heading_line: int, text_of: Callable[[int], str]) -> int:
+    """Find the line where the block of a heading starts.
+
+    These lines directly above a heading belong to that heading, not to the
+    section before it (Issue #297):
+
+    - block anchors, block attribute lines and block titles
+    - line comments next to them
+    - a conditional directive that opens there (ifdef::attr[]): it wraps
+      the heading
+
+    Metadata and comments count only where a new block can start. Lines
+    that continue a paragraph are text, even if they stand in brackets or
+    start with a dot. A conditional directive always starts a block: the
+    preprocessor takes it out before paragraphs are formed.
+
+    Args:
+        heading_line: 1-based line number of the heading
+        text_of: Returns the text of a 1-based line number as it is in the
+                 file, "" if unknown
+
+    Returns:
+        1-based line number of the first line of the heading's block, or
+        heading_line if nothing above belongs to it
+    """
+    top = heading_line
+    while top > 1 and _belongs_to_heading_below(text_of(top - 1)):
+        top -= 1
+
+    for start in range(top, heading_line):
+        if (
+            start == 1
+            or CONDITIONAL_OPEN_PATTERN.match(text_of(start)) is not None
+            or _new_block_can_start_after(text_of(start - 1))
+        ):
+            return start
+    return heading_line
+
+
+def balanced_section_end(start_line: int, end_line: int, text_of: Callable[[int], str]) -> int:
+    """Shorten a line range so that it holds no half of a conditional block.
+
+    A write replaces the whole range of a section. If that range held an
+    endif whose ifdef stands above the section, or an ifdef that is closed
+    below it, the write would leave the other half behind.
+
+    Args:
+        start_line: 1-based first line of the section (its heading)
+        end_line: 1-based last line of the section
+        text_of: Returns the text of a 1-based line number as it is in the file
+
+    Returns:
+        The last line of the section: end_line, or the line above the first
+        directive that has no partner inside the range
+    """
+    open_lines: list[int] = []
+    for line_num in range(start_line + 1, end_line + 1):
+        text = text_of(line_num)
+        if CONDITIONAL_OPEN_PATTERN.match(text):
+            open_lines.append(line_num)
+        elif CONDITIONAL_CLOSE_PATTERN.match(text):
+            if not open_lines:
+                return line_num - 1
+            open_lines.pop()
+    if open_lines:
+        return open_lines[0] - 1
+    return end_line
+
+
+def apply_level_offset(option: str | None, current_offset: int) -> int:
+    """Compute the heading level offset inside an include (Issue #19).
+
+    Args:
+        option: Value of the include option leveloffset. "+1" and "-1" are
+                relative to the current offset, "1" is absolute. None means
+                the option is absent.
+        current_offset: Offset in effect where the include directive stands
+
+    Returns:
+        The offset for the lines of the included file. An invalid value
+        leaves the offset unchanged.
+    """
+    if option is None:
+        return current_offset
+    option = option.strip().strip("\"'")
+    try:
+        value = int(option)
+    except ValueError:
+        return current_offset
+    if option.startswith(("+", "-")):
+        return current_offset + value
+    return value
 
 
 class CircularIncludeError(Exception):
@@ -267,25 +417,39 @@ class AsciidocStructureParser:
 
         content = file_path.read_text(encoding="utf-8")
         lines = content.splitlines()
+        # The lines of every file as they are on disk, for section boundaries
+        file_lines: dict[Path, list[str]] = {file_path: lines}
 
         # Parse attributes first (they can be used in sections)
         attributes = self._parse_attributes(lines)
 
-        # Filter conditional blocks (ifdef/ifndef/endif) before include expansion
-        # so that ifdef can control whether includes are processed (Issue #14)
-        lines = self._filter_conditionals(lines, attributes)
+        # Evaluate conditional blocks (ifdef/ifndef/endif) before include expansion
+        # so that ifdef can control whether includes are processed (Issue #14).
+        # Removed lines stay as empty lines, so line numbers match the file.
+        evaluated = self._evaluate_conditionals(lines, attributes)
+        removed_lines = {num for num, line in enumerate(evaluated, start=1) if line is None}
+        hidden_headings = self._find_hidden_headings(lines, removed_lines)
+        lines = [line or "" for line in evaluated]
 
         # Expand includes and collect include info
-        expanded_lines, includes = self._expand_includes(lines, file_path, _depth, current_chain)
+        expanded_lines, includes, level_offsets = self._expand_includes(
+            lines, file_path, _depth, current_chain, file_lines=file_lines
+        )
 
         # Parse sections with attribute substitution
-        sections, title = self._parse_sections(expanded_lines, file_path, attributes)
+        sections, title = self._parse_sections(expanded_lines, file_path, attributes, level_offsets)
 
         # Calculate end_line for all sections
-        self._compute_end_lines(sections, expanded_lines)
+        self._compute_end_lines(sections, expanded_lines, file_lines, {file_path: hidden_headings})
 
-        # Parse elements with section context
-        elements, parse_warnings = self._parse_elements(expanded_lines, sections, attributes)
+        # Parse elements with section context. Removed lines are no content:
+        # a code block or table must not show them as blank lines.
+        content_lines = [
+            entry
+            for entry in expanded_lines
+            if not (entry[1] == file_path and entry[2] in removed_lines)
+        ]
+        elements, parse_warnings = self._parse_elements(content_lines, sections, attributes)
 
         # Parse cross-references
         cross_references = self._parse_cross_references(expanded_lines)
@@ -307,7 +471,13 @@ class AsciidocStructureParser:
         file_path: Path,
         depth: int,
         include_chain: list[Path],
-    ) -> tuple[list[tuple[str, Path, int, SourceLocation | None]], list[IncludeInfo]]:
+        level_offset: int = 0,
+        file_lines: dict[Path, list[str]] | None = None,
+    ) -> tuple[
+        list[tuple[str, Path, int, SourceLocation | None]],
+        list[IncludeInfo],
+        list[int],
+    ]:
         """Expand include directives in lines.
 
         Args:
@@ -315,15 +485,21 @@ class AsciidocStructureParser:
             file_path: Path to the source file
             depth: Current include depth
             include_chain: Chain of files for circular include detection
+            level_offset: Heading level offset in effect for these lines,
+                          set by leveloffset on the enclosing includes (Issue #19)
+            file_lines: Collects the lines of every included file as they
+                        are on disk (file -> lines)
 
         Returns:
-            Tuple of (expanded lines with source info, list of IncludeInfo)
+            Tuple of (expanded lines with source info, list of IncludeInfo,
+            heading level offset of every expanded line)
 
         Raises:
             CircularIncludeError: If a circular include is detected
         """
         expanded: list[tuple[str, Path, int, SourceLocation | None]] = []
         includes: list[IncludeInfo] = []
+        level_offsets: list[int] = []
 
         for line_num, line in enumerate(lines, start=1):
             match = INCLUDE_PATTERN.match(line)
@@ -358,16 +534,27 @@ class AsciidocStructureParser:
                 if target_path.exists():
                     included_content = target_path.read_text(encoding="utf-8")
                     included_lines = included_content.splitlines()
+                    if file_lines is not None:
+                        file_lines.setdefault(target_path, included_lines)
 
                     # Create resolved_from reference
                     resolved_from = SourceLocation(file=file_path, line=line_num)
 
-                    # Recursively expand includes in the included file
+                    # Recursively expand includes in the included file.
+                    # Issue #19: leveloffset shifts its headings; offsets of
+                    # nested includes add up and end with the include.
                     new_chain = include_chain + [target_path]
-                    nested_expanded, nested_includes = self._expand_includes(
-                        included_lines, target_path, depth + 1, new_chain
+                    nested_offset = apply_level_offset(options.get("leveloffset"), level_offset)
+                    nested_expanded, nested_includes, nested_offsets = self._expand_includes(
+                        included_lines,
+                        target_path,
+                        depth + 1,
+                        new_chain,
+                        nested_offset,
+                        file_lines,
                     )
                     includes.extend(nested_includes)
+                    level_offsets.extend(nested_offsets)
 
                     # Add expanded lines with resolved_from info
                     for inc_line, inc_file, inc_line_num, inc_resolved in nested_expanded:
@@ -376,8 +563,9 @@ class AsciidocStructureParser:
                         expanded.append((inc_line, inc_file, inc_line_num, final_resolved))
             else:
                 expanded.append((line, file_path, line_num, None))
+                level_offsets.append(level_offset)
 
-        return expanded, includes
+        return expanded, includes, level_offsets
 
     def _parse_attributes(self, lines: list[str]) -> dict[str, str]:
         """Parse document attributes from lines.
@@ -406,8 +594,42 @@ class AsciidocStructureParser:
 
         return attributes
 
-    def _filter_conditionals(self, lines: list[str], attributes: dict[str, str]) -> list[str]:
-        """Filter lines based on ifdef/ifndef/endif conditional blocks (Issue #14).
+    @staticmethod
+    def _find_hidden_headings(lines: list[str], removed_lines: set[int]) -> list[int]:
+        """Find the headings that a conditional block hides.
+
+        A hidden heading is no section, but the section above it ends there
+        all the same. Otherwise that section would hold the hidden block,
+        and an update would delete it.
+
+        Args:
+            lines: The lines of the file as they are on disk
+            removed_lines: 1-based numbers of the lines the conditionals removed
+
+        Returns:
+            1-based line numbers of headings among the removed lines
+        """
+        hidden: list[int] = []
+        in_delimited_block = False
+        in_table = False
+        for line_num, line in enumerate(lines, start=1):
+            if BLOCK_DELIMITER_PATTERN.match(line):
+                in_delimited_block = not in_delimited_block
+            elif TABLE_DELIMITER_PATTERN.match(line):
+                in_table = not in_table
+            elif (
+                line_num in removed_lines
+                and not in_delimited_block
+                and not in_table
+                and SECTION_PATTERN.match(line)
+            ):
+                hidden.append(line_num)
+        return hidden
+
+    def _evaluate_conditionals(
+        self, lines: list[str], attributes: dict[str, str]
+    ) -> list[str | None]:
+        """Evaluate ifdef/ifndef/endif conditional blocks (Issue #14).
 
         Processes conditional directives and returns only the lines that should
         be included based on the current attribute definitions.
@@ -423,9 +645,11 @@ class AsciidocStructureParser:
             attributes: Known document attributes
 
         Returns:
-            Filtered list of lines with conditional directives removed
+            List of the same length as `lines`, so that every remaining line
+            keeps its line number in the file. None stands for a line that
+            is no part of the document: a directive line or excluded content.
         """
-        result: list[str] = []
+        result: list[str | None] = []
         # Stack of booleans: True = currently including content
         # When empty, we're at top level (always including)
         condition_stack: list[bool] = []
@@ -447,10 +671,13 @@ class AsciidocStructureParser:
                         if attr_match:
                             attributes[attr_match.group(1)] = attr_match.group(2).strip()
                         result.append(inline_content)
+                    else:
+                        result.append(None)
                 else:
                     # Block form: push condition onto stack
                     currently_including = self._is_including(condition_stack)
                     condition_stack.append(currently_including and condition_met)
+                    result.append(None)
                 continue
 
             # Check for ifndef::attr[] or ifndef::attr[inline content]
@@ -467,10 +694,13 @@ class AsciidocStructureParser:
                         if attr_match:
                             attributes[attr_match.group(1)] = attr_match.group(2).strip()
                         result.append(inline_content)
+                    else:
+                        result.append(None)
                 else:
                     # Block form: push condition onto stack
                     currently_including = self._is_including(condition_stack)
                     condition_stack.append(currently_including and condition_met)
+                    result.append(None)
                 continue
 
             # Check for endif::[] or endif::attr[]
@@ -478,6 +708,7 @@ class AsciidocStructureParser:
             if endif_match:
                 if condition_stack:
                     condition_stack.pop()
+                result.append(None)
                 continue
 
             # Track attribute definitions inside conditional blocks
@@ -486,8 +717,24 @@ class AsciidocStructureParser:
                 if attr_match:
                     attributes[attr_match.group(1)] = attr_match.group(2).strip()
                 result.append(line)
+            else:
+                result.append(None)
 
         return result
+
+    def _filter_conditionals(self, lines: list[str], attributes: dict[str, str]) -> list[str]:
+        """Filter lines based on ifdef/ifndef/endif conditional blocks (Issue #14).
+
+        Args:
+            lines: Raw document lines
+            attributes: Known document attributes
+
+        Returns:
+            List of the same length as `lines`. Directive lines and excluded
+            content are replaced by empty lines, so that every remaining line
+            keeps its line number in the file.
+        """
+        return [line or "" for line in self._evaluate_conditionals(lines, attributes)]
 
     @staticmethod
     def _is_including(condition_stack: list[bool]) -> bool:
@@ -523,6 +770,7 @@ class AsciidocStructureParser:
         lines: list[tuple[str, Path, int, SourceLocation | None]],
         file_path: Path,
         attributes: dict[str, str] | None = None,
+        level_offsets: list[int] | None = None,
     ) -> tuple[list[Section], str]:
         """Parse sections from document lines.
 
@@ -530,6 +778,8 @@ class AsciidocStructureParser:
             lines: Expanded lines with source info (line, file, line_num, resolved_from)
             file_path: Path to the main source file
             attributes: Document attributes for substitution
+            level_offsets: Heading level offset of every line, as set by
+                           include::...[leveloffset=...] (Issue #19)
 
         Returns:
             Tuple of (list of top-level sections, document title)
@@ -550,6 +800,8 @@ class AsciidocStructureParser:
 
         if attributes is None:
             attributes = {}
+        if level_offsets is None:
+            level_offsets = [0] * len(lines)
 
         sections: list[Section] = []
         section_stack: list[Section] = []
@@ -575,7 +827,9 @@ class AsciidocStructureParser:
         in_delimited_block = False
         in_table = False
 
-        for line_text, source_file, line_num, resolved_from in lines:
+        for (line_text, source_file, line_num, resolved_from), level_offset in zip(
+            lines, level_offsets, strict=True
+        ):
             # Issue #207: Track delimited blocks (----, ...., ****, ====, ____)
             if BLOCK_DELIMITER_PATTERN.match(line_text):
                 in_delimited_block = not in_delimited_block
@@ -596,7 +850,9 @@ class AsciidocStructureParser:
                 raw_title = match.group(2).strip()
                 # Substitute attribute references in title
                 title = self._substitute_attributes(raw_title, attributes)
-                level = len(equals) - 1  # = is level 0, == is level 1, etc.
+                source_level = len(equals) - 1  # = is level 0, == is level 1, etc.
+                # Issue #19: An include with leveloffset shifts the level
+                level = max(0, source_level + level_offset)
 
                 # Create section with proper source location
                 source_location = SourceLocation(
@@ -612,6 +868,7 @@ class AsciidocStructureParser:
                     source_location=source_location,
                     children=[],
                     anchor=None,
+                    level_offset=level - source_level,
                 )
 
                 # Document title (level 0)
@@ -660,15 +917,24 @@ class AsciidocStructureParser:
         self,
         sections: list[Section],
         lines: list[tuple[str, Path, int, SourceLocation | None]],
+        file_lines: dict[Path, list[str]] | None = None,
+        hidden_headings: dict[Path, list[int]] | None = None,
     ) -> None:
         """Compute end_line for all sections.
 
-        For each section, end_line is set to the line before the next section
-        starts in the same file, or the last line of the file.
+        A section ends above the block of the next heading in the same file,
+        or at the last line of the file. The block of a heading includes its
+        block metadata, comments next to it and a conditional directive that
+        opens directly above it (Issue #297). A heading that a conditional
+        hides ends the section above it as well. A section never holds one
+        half of a conditional block.
 
         Args:
             sections: List of parsed sections (modified in place)
             lines: Expanded lines with source info
+            file_lines: The lines of each file as they are on disk
+            hidden_headings: Per file, the line numbers of headings that
+                             conditionals removed
         """
         # Collect all sections with their file paths and start lines
         all_sections: list[Section] = []
@@ -676,6 +942,9 @@ class AsciidocStructureParser:
 
         if not all_sections:
             return
+
+        file_lines = file_lines or {}
+        hidden_headings = hidden_headings or {}
 
         # Group sections by file
         sections_by_file: dict[Path, list[Section]] = {}
@@ -685,31 +954,48 @@ class AsciidocStructureParser:
                 sections_by_file[file_path] = []
             sections_by_file[file_path].append(section)
 
-        # Count lines per file from expanded lines
+        # Fallback for files whose lines are not known: the expanded lines
         lines_per_file: dict[Path, int] = {}
-        for _, source_file, line_num, _ in lines:
-            if source_file not in lines_per_file:
-                lines_per_file[source_file] = line_num
-            else:
-                lines_per_file[source_file] = max(lines_per_file[source_file], line_num)
+        line_text: dict[tuple[Path, int], str] = {}
+        for text, source_file, line_num, _ in lines:
+            line_text[(source_file, line_num)] = text
+            lines_per_file[source_file] = max(lines_per_file.get(source_file, 0), line_num)
 
-        # For each file, sort sections by start line and compute end_line
         for file_path, file_sections in sections_by_file.items():
-            # Sort by start line
-            file_sections.sort(key=lambda s: s.source_location.line)
+            raw_lines = file_lines.get(file_path)
+            if raw_lines is not None:
+                max_line = len(raw_lines)
+            else:
+                max_line = lines_per_file.get(file_path, 0)
 
-            # Get max line number for this file
-            max_line = lines_per_file.get(file_path, 0)
+            def text_of(
+                line_num: int,
+                file_path: Path = file_path,
+                raw_lines: list[str] | None = raw_lines,
+            ) -> str:
+                if raw_lines is not None:
+                    return raw_lines[line_num - 1] if 0 < line_num <= len(raw_lines) else ""
+                return line_text.get((file_path, line_num), "")
 
-            # Compute end_line for each section
-            for i, section in enumerate(file_sections):
-                if i + 1 < len(file_sections):
-                    # Next section starts, our section ends one line before
-                    next_start = file_sections[i + 1].source_location.line
-                    section.source_location.end_line = next_start - 1
+            # Every heading in this file ends the section above it. A file
+            # that is included twice yields two sections for the same
+            # heading; both get the same range.
+            headings = sorted(
+                {section.source_location.line for section in file_sections}
+                | set(hidden_headings.get(file_path, []))
+            )
+
+            for section in file_sections:
+                start_line = section.source_location.line
+                next_start = next((line for line in headings if line > start_line), None)
+                if next_start is not None:
+                    end_line = max(heading_block_start(next_start, text_of) - 1, start_line)
                 else:
-                    # Last section in file, ends at file end
-                    section.source_location.end_line = max_line
+                    # Last section in the file (0 for an empty file)
+                    end_line = max_line
+                section.source_location.end_line = balanced_section_end(
+                    start_line, end_line, text_of
+                )
 
     def _create_diagram_element(
         self,

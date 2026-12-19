@@ -29,6 +29,21 @@ The error handling strategy is designed to be robust and developer-friendly, sup
 *   **Server Errors**: Unexpected internal errors will result in HTTP 5xx codes. All such errors will be logged with a full stack trace for debugging.
 *   **Data Integrity**: File corruption is prevented through the atomic write mechanism detailed in ADR-004.
 
+=== Index Consistency
+
+The in-memory index (ADR-002) is a cache; the file system stays the single source of truth (ADR-001). The index stores line ranges, and a line range is valid only while the file stays as it was when the index was built. The MCP server runs for hours, and in that time files change underneath it: `git pull`, an editor, the dacli CLI, a second agent.
+
+The server therefore never trusts an index it has not checked:
+
+* *Before every tool call* it compares size and modification time of all indexed files with the values recorded at index time. If a file was changed, added or removed, it rebuilds the index.
+* *Before a write* it also compares the content of the target file (SHA-256). This catches a change that left size and modification time untouched, as can happen on file systems with coarse timestamps.
+* *The snapshot is taken before parsing.* A change made while the index is being built shows up as stale on the next check.
+* *Tool calls are serialized.* FastMCP runs tools in worker threads; one lock guards check, rebuild and tool body, so no call reads an index that another call is rebuilding.
+
+A client that needs a guarantee across two calls (read, then write) uses optimistic locking: read operations return the section hash, and `update_section` and `insert_content` reject the write if `expected_hash` no longer matches.
+
+The CLI builds a fresh index for every invocation and needs none of this.
+
 === Logging and Monitoring
 
 *   **Logging**: The application will use structured logging (e.g., JSON format) and log to `stdout`. This allows for easy integration with modern log aggregation tools like the ELK stack, Splunk, or cloud-based logging services. Log levels (DEBUG, INFO, WARN, ERROR) will be used to control verbosity.
