@@ -84,6 +84,36 @@ class TestReadModifyWrite:
         result = json.loads(run(docs, "update", "doc:a", "--content", "new").stdout)
         assert result["new_hash"] == read_hash(docs)
 
+    def test_new_hash_matches_when_the_content_adds_a_subsection(self, docs: Path):
+        """The section then ends above the new sub-heading; new_hash covers that range."""
+        result = json.loads(
+            run(docs, "update", "doc:a", "--content", "new a\\n\\n=== Sub\\n\\nsub text").stdout
+        )
+        assert result["success"] is True
+        assert result["new_hash"] == read_hash(docs)
+
+        again = run(
+            docs, "update", "doc:a", "--content", "x", "--expected-hash", result["new_hash"]
+        )
+        assert again.exit_code == 0, again.output
+
+    def test_new_hash_matches_in_markdown_with_a_new_subsection(self, tmp_path: Path):
+        (tmp_path / "doc.md").write_text("# Doc\n\n## A\n\ntext a\n\n## B\n\nb\n", encoding="utf-8")
+        result = json.loads(
+            run(tmp_path, "update", "doc:a", "--content", "new a\\n\\n### Sub\\n\\nsub text").stdout
+        )
+        assert result["success"] is True
+        assert result["new_hash"] == read_hash(tmp_path)
+
+    def test_mcp_new_hash_matches_when_the_content_adds_a_subsection(self, docs: Path):
+        mcp = create_mcp_server(docs)
+        update = asyncio.run(mcp.get_tool("update_section")).fn
+        get_section = asyncio.run(mcp.get_tool("get_section")).fn
+
+        result = update(path="doc:a", content="new a\n\n=== Sub\n\nsub text")
+
+        assert result["new_hash"] == get_section(path="doc:a")["hash"]
+
     def test_new_hash_matches_when_the_title_is_replaced(self, docs: Path):
         """Leading blank lines in the new content must not move the heading."""
         result = run(

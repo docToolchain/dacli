@@ -5,10 +5,16 @@ Provides shared logic for CLI and MCP content manipulation operations.
 
 import hashlib
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
-from dacli.asciidoc_parser import heading_block_start
+from dacli.asciidoc_parser import (
+    AsciidocStructureParser,
+    CircularIncludeError,
+    heading_block_start,
+)
 from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
+from dacli.markdown_parser import MarkdownStructureParser
 from dacli.models import Section
 from dacli.structure_index import StructureIndex
 
@@ -82,6 +88,48 @@ def compute_section_hash(section: Section, file_handler: FileSystemHandler) -> s
     start_line = section.source_location.line
     end_line = _get_section_end_line(section, file_path, file_handler)
     return compute_hash("".join(lines[start_line - 1 : end_line]))
+
+
+def _walk(sections: list[Section]) -> Iterator[Section]:
+    """Yield sections and all their descendants."""
+    for section in sections:
+        yield section
+        yield from _walk(section.children)
+
+
+def _hash_of_section_at(
+    file_path: Path, start_line: int, file_handler: FileSystemHandler
+) -> str | None:
+    """Compute the hash of the section that starts at a line, from the file as it is now.
+
+    After a write the index no longer describes the file. The section may
+    have become shorter than the written text: it ends above the first
+    heading in that text. Parsing the file again gives the range that the
+    next read will see, and with it the hash that read will return.
+
+    Args:
+        file_path: The file that was written.
+        start_line: 1-based line of the section heading.
+        file_handler: File system handler for I/O.
+
+    Returns:
+        The section hash, or None if the file cannot be parsed or holds no
+        section at that line.
+    """
+    if file_path.suffix.lower() in ASCIIDOC_SUFFIXES:
+        parser = AsciidocStructureParser(base_path=file_path.parent)
+    else:
+        parser = MarkdownStructureParser(base_path=file_path.parent)
+    try:
+        document = parser.parse_file(file_path)
+        target = file_path.resolve()
+        for section in _walk(document.sections):
+            location = section.source_location
+            if location.line == start_line and location.file.resolve() == target:
+                return compute_section_hash(section, file_handler)
+    except (OSError, ValueError, CircularIncludeError, FileReadError):
+        return None
+    return None
 
 
 def _hash_conflict(expected_hash: str, current_hash: str) -> dict:
@@ -266,9 +314,6 @@ def update_section(
         else:
             new_content += "\n\n"
 
-    # Compute new hash
-    new_hash = compute_hash(new_content)
-
     # Perform update
     try:
         file_handler.update_section(
@@ -277,6 +322,11 @@ def update_section(
             end_line=end_line,
             new_content=new_content,
         )
+        # Issue #299: new_hash is the hash the next read returns. If the new
+        # content holds sub-headings, the section ends above the first one.
+        new_hash = _hash_of_section_at(file_path, start_line, file_handler)
+        if new_hash is None:
+            new_hash = compute_hash(new_content)
         return {
             "success": True,
             "path": normalized_path,
