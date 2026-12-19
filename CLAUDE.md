@@ -37,6 +37,7 @@ Development happens on a fork to keep `upstream/main` stable for `uv tool instal
    - MAJOR: Breaking changes (e.g., 1.0.0 → 2.0.0)
    - MINOR: New features, backwards-compatible (e.g., 0.4.0 → 0.5.0)
    - PATCH: Bug fixes only (e.g., 0.4.0 → 0.4.1)
+   - Below 1.0.0, breaking changes bump the MINOR version (e.g., 0.4.0 → 0.5.0). 1.0.0 is a deliberate decision: it declares paths, section boundaries and tool interfaces stable. List breaking changes in the PR description.
 
    **Update these files:**
    1. `pyproject.toml` - line 3: `version = "X.Y.Z"`
