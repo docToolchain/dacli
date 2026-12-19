@@ -184,6 +184,18 @@ class TestUpdateKeepsSourceHeadingLevel:
         assert result["success"] is False
         assert "Cannot change heading level" in result["error"]
 
+    def test_rejection_names_the_level_in_the_file_and_in_the_document(self, arc42: Path):
+        """`structure` shows the shifted level; the error must say which one to write."""
+        result = update_section(
+            index=build(arc42),
+            file_handler=FileSystemHandler(),
+            path="arc42:decisions.adr-0002-language.context",
+            content="==== Background\n\nbaz",
+            preserve_title=False,
+        )
+        assert "written with '=='" in result["error"]
+        assert "level 3 in the document" in result["error"]
+
 
 class TestFileIncludedTwice:
     """The same file may be included more than once (found in review)."""

@@ -83,10 +83,21 @@ def compute_section_hash(section: Section, file_handler: FileSystemHandler) -> s
     Raises:
         FileReadError: If the source file cannot be read.
     """
-    file_path = section.source_location.file
-    lines = file_handler.read_file(file_path).splitlines(keepends=True)
+    text = file_handler.read_file(section.source_location.file)
+    return _hash_of_section_lines(section, text.splitlines(keepends=True))
+
+
+def _hash_of_section_lines(section: Section, lines: list[str]) -> str:
+    """Hash the lines of a section.
+
+    Args:
+        section: The section to hash.
+        lines: All lines of the section's file, with their line ends.
+    """
     start_line = section.source_location.line
-    end_line = _get_section_end_line(section, file_path, file_handler)
+    end_line = section.source_location.end_line
+    if end_line is None:
+        end_line = len(lines)
     return compute_hash("".join(lines[start_line - 1 : end_line]))
 
 
@@ -157,7 +168,9 @@ def read_section(section: Section, file_handler: FileSystemHandler) -> dict:
         FileReadError: If the source file cannot be read.
     """
     file_path = section.source_location.file
-    lines = file_handler.read_file(file_path).splitlines()
+    # One read for content and hash: both must describe the same file state.
+    text = file_handler.read_file(file_path)
+    lines = text.splitlines()
 
     start_line = section.source_location.line
     end_line = section.source_location.end_line
@@ -175,7 +188,7 @@ def read_section(section: Section, file_handler: FileSystemHandler) -> dict:
             "end_line": end_line,
         },
         "format": "asciidoc" if is_asciidoc else "markdown",
-        "hash": compute_section_hash(section, file_handler),
+        "hash": _hash_of_section_lines(section, text.splitlines(keepends=True)),
     }
 
 
@@ -303,6 +316,7 @@ def update_section(
                 "success": False,
                 "error": (
                     f"Cannot change heading level from {source_level} to {new_level} {reason}"
+                    f"{_level_offset_hint(section, file_path)}"
                 ),
             }
 
@@ -340,6 +354,24 @@ def update_section(
         }
     except FileWriteError as e:
         return {"success": False, "error": str(e)}
+
+
+def _level_offset_hint(section: Section, file_path: Path) -> str:
+    """Explain a heading level that an include with leveloffset has shifted.
+
+    The structure shows the level in the document, the file holds the level
+    as written. Without this hint the level in an error message contradicts
+    the level that the structure reports.
+    """
+    if not section.level_offset:
+        return ""
+    source_level = section.level - section.level_offset
+    is_asciidoc = file_path.suffix.lower() in ASCIIDOC_SUFFIXES
+    marker = "=" * (source_level + 1) if is_asciidoc else "#" * source_level
+    return (
+        f" The heading is written with '{marker}' in {file_path.name};"
+        f" an include with leveloffset shifts it to level {section.level} in the document."
+    )
 
 
 def _get_subtree_end_line(

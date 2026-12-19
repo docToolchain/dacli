@@ -14,8 +14,14 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from dacli.asciidoc_parser import AsciidocStructureParser
 from dacli.cli import cli
+from dacli.file_handler import FileSystemHandler
+from dacli.index_builder import build_index
+from dacli.markdown_parser import MarkdownStructureParser
 from dacli.mcp_app import create_mcp_server
+from dacli.services import get_section_metadata, read_section
+from dacli.structure_index import StructureIndex
 
 DOC = "= Doc\n\n== A\n\ntext a\n\n== B\n\ntext b\n"
 
@@ -124,6 +130,50 @@ class TestReadModifyWrite:
         assert (docs / "doc.adoc").read_text(encoding="utf-8") == (
             "= Doc\n\n== A2\n\nnew\n\n== B\n\ntext b\n"
         )
+
+
+class CountingHandler(FileSystemHandler):
+    """Counts how often a file is read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    def read_file(self, path):
+        self.reads += 1
+        return super().read_file(path)
+
+
+class TestHashAndContentComeFromTheSameRead:
+    """Content and hash of one answer must describe the same state of the file."""
+
+    @pytest.fixture
+    def index(self, docs: Path) -> StructureIndex:
+        index = StructureIndex()
+        build_index(
+            docs,
+            index,
+            AsciidocStructureParser(base_path=docs),
+            MarkdownStructureParser(base_path=docs),
+        )
+        return index
+
+    def test_read_section_reads_the_file_once(self, index: StructureIndex):
+        handler = CountingHandler()
+
+        result = read_section(index.get_section("doc:a"), handler)
+
+        assert handler.reads == 1
+        assert result["content"] == "== A\n\ntext a\n"
+        assert result["hash"] == read_section(index.get_section("doc:a"), handler)["hash"]
+
+    def test_metadata_reads_through_the_given_handler(self, index: StructureIndex):
+        handler = CountingHandler()
+
+        result = get_section_metadata(index, "doc:a", handler)
+
+        assert handler.reads == 1
+        assert result["hash"] == read_section(index.get_section("doc:a"), handler)["hash"]
 
 
 class TestInsertWithExpectedHash:

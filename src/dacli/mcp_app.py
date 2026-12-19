@@ -499,7 +499,7 @@ def create_mcp_server(
         if path is None:
             return get_project_metadata(index)
         else:
-            return get_section_metadata(index, path)
+            return get_section_metadata(index, path, file_handler)
 
     @index_tool
     def get_dependencies() -> dict:

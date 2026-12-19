@@ -739,7 +739,7 @@ def metadata(ctx: CliContext, path: str | None):
     if path is None:
         result = get_project_metadata(ctx.index)
     else:
-        result = get_section_metadata(ctx.index, path)
+        result = get_section_metadata(ctx.index, path, ctx.file_handler)
         if "error" in result:
             click.echo(format_output(ctx, result))
             sys.exit(EXIT_PATH_NOT_FOUND)

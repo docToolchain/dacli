@@ -62,12 +62,16 @@ def get_project_metadata(index: StructureIndex) -> dict:
     }
 
 
-def get_section_metadata(index: StructureIndex, path: str) -> dict:
+def get_section_metadata(
+    index: StructureIndex, path: str, file_handler: FileSystemHandler | None = None
+) -> dict:
     """Get section-level metadata.
 
     Args:
         index: The structure index to query.
         path: Hierarchical path to the section.
+        file_handler: File system handler for I/O. Pass the handler that the
+            other operations use; a new one is created if omitted.
 
     Returns:
         Dictionary with:
@@ -105,7 +109,7 @@ def get_section_metadata(index: StructureIndex, path: str) -> dict:
 
     # Section hash for optimistic locking (Issue #299)
     try:
-        section_hash = compute_section_hash(section, FileSystemHandler())
+        section_hash = compute_section_hash(section, file_handler or FileSystemHandler())
     except FileReadError:
         section_hash = None
 
