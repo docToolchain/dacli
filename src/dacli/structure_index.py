@@ -167,6 +167,20 @@ class StructureIndex:
         """
         return self._file_to_sections.get(file_path, [])
 
+    def get_included_files(self) -> set[Path]:
+        """Get every file that an indexed document includes.
+
+        Covers nested includes and include targets without headings.
+
+        Returns:
+            Set of resolved include target paths
+        """
+        included: set[Path] = set()
+        for doc in self._documents:
+            if isinstance(doc, AsciidocDocument):
+                included.update(inc.target_path for inc in doc.includes)
+        return included
+
     def get_source_files(self) -> set[Path]:
         """Get every file the index was built from.
 
@@ -177,10 +191,8 @@ class StructureIndex:
             Set of file paths
         """
         files = set(self._file_to_sections)
-        for doc in self._documents:
-            files.add(doc.file_path)
-            if isinstance(doc, AsciidocDocument):
-                files.update(inc.target_path for inc in doc.includes)
+        files.update(doc.file_path for doc in self._documents)
+        files.update(self.get_included_files())
         return files
 
     def get_suggestions(self, requested_path: str, max_suggestions: int = 5) -> list[str]:
