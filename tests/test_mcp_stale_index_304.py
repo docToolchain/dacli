@@ -211,3 +211,28 @@ class TestIndexFreshness:
 
         (docs / "later.adoc").write_text("== Later\n", encoding="utf-8")
         assert freshness.is_stale() is True
+
+
+class TestPathsThatCannotBeResolved:
+    """A path that cannot be resolved must not stop the server (UC-08)."""
+
+    @pytest.fixture
+    def loop(self, docs: Path) -> Path:
+        link = docs / "loop.md"
+        try:
+            os.symlink("loop.md", link)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links are not available")
+        return link
+
+    def test_freshness_tolerates_a_symlink_loop(self, docs: Path, loop: Path):
+        freshness = IndexFreshness(lambda: [docs / "doc.adoc", loop])
+        freshness.record(freshness.snapshot())
+
+        assert freshness.is_stale() is False
+        assert freshness.file_changed(loop) is True
+
+    def test_server_starts_and_answers_with_a_symlink_loop(self, docs: Path, loop: Path):
+        mcp = create_mcp_server(docs)
+
+        assert tool(mcp, "get_structure")()["total_sections"] == 3

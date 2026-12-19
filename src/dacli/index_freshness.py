@@ -36,6 +36,18 @@ class FileState:
     digest: str | None
 
 
+def _resolved(file_path: Path) -> Path:
+    """Return the resolved path, or the absolute path if it cannot be resolved.
+
+    A symbolic link that points to itself cannot be resolved. Such an entry
+    in the docs tree must not stop the server; it has no state and no content.
+    """
+    try:
+        return file_path.resolve()
+    except (OSError, RuntimeError):
+        return file_path.absolute()
+
+
 def _read_state(file_path: Path) -> FileState | None:
     """Return the current state of a file, or None if it does not exist."""
     try:
@@ -80,7 +92,7 @@ class IndexFreshness:
         self._recorded: dict[Path, FileState | None] = {}
 
     def _current_files(self) -> set[Path]:
-        return {file_path.resolve() for file_path in self._list_files()}
+        return {_resolved(file_path) for file_path in self._list_files()}
 
     def snapshot(self) -> dict[Path, FileState | None]:
         """Capture the state of all files. Call this before parsing them.
@@ -116,7 +128,7 @@ class IndexFreshness:
 
         A file that was not indexed or cannot be read counts as changed.
         """
-        recorded = self._recorded.get(file_path.resolve())
+        recorded = self._recorded.get(_resolved(file_path))
         current = _read_state(file_path)
         if recorded is None or current is None:
             return True
