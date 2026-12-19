@@ -18,8 +18,10 @@ Commands (with aliases):
     insert             Insert content relative to a section
 """
 
+import codecs
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -278,19 +280,46 @@ class CliContext:
         )
 
 
+def _use_utf8_output() -> None:
+    """Write UTF-8 to stdout and stderr, whatever the platform default is.
+
+    Issue #303: Output with real non-ASCII characters needs a stream that can
+    carry them. A user who chose an encoding with PYTHONIOENCODING keeps it.
+    """
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError, OSError):
+            pass  # Replaced or detached stream: leave it as it is
+
+
+def _stdout_is_utf8() -> bool:
+    """Check whether stdout can carry every Unicode character."""
+    try:
+        return codecs.lookup(sys.stdout.encoding).name == "utf-8"
+    except (AttributeError, LookupError, TypeError):
+        return False
+
+
 def format_output(ctx: CliContext, data: dict) -> str:
-    """Format output data according to the specified format."""
+    """Format output data according to the specified format.
+
+    Issue #303: Non-ASCII characters are written as they are when stdout is
+    UTF-8. Only on other encodings do JSON and YAML fall back to escapes.
+    """
+    keep_unicode = _stdout_is_utf8()
+    indent = 2 if ctx.pretty else None
     if ctx.output_format == "json":
-        if ctx.pretty:
-            return json.dumps(data, indent=2, default=str)
-        return json.dumps(data, default=str)
+        return json.dumps(data, indent=indent, default=str, ensure_ascii=not keep_unicode)
     elif ctx.output_format == "yaml":
         try:
             import yaml
 
-            return yaml.dump(data, default_flow_style=False)
+            return yaml.dump(data, default_flow_style=False, allow_unicode=keep_unicode)
         except ImportError:
-            return json.dumps(data, indent=2, default=str)
+            return json.dumps(data, indent=2, default=str, ensure_ascii=not keep_unicode)
     else:  # text
         return _format_as_text(data)
 
@@ -382,6 +411,7 @@ def cli(
     Access documentation structure, content, and metadata from the command line.
     Designed for LLM integration via bash/shell commands.
     """
+    _use_utf8_output()
     ctx.obj = CliContext(
         docs_root,
         output_format,
