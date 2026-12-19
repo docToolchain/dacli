@@ -660,11 +660,11 @@ if (Valid?) then (yes)
 
   switch (position)
   case (before)
-    :Line = start_line;
+    :Line = first line of the heading block;
   case (after)
-    :Line = end_line + 1;
+    :Line = below the last child section;
   case (append)
-    :Line = within section;
+    :Line = below the last child section;
   endswitch
 
   :Create backup;

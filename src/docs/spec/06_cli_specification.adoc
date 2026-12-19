@@ -412,7 +412,7 @@ dacli insert <PATH> --position before|after|append --content "..." [--raw] [--ex
 
 **Position Options:**
 
-* `before` - Insert above the section heading. In AsciiDoc, block metadata directly above the heading (`[[anchor]]`, `[#id]`, `[attributes]`, `.Title`) belongs to the heading; the content goes above it. Lines that continue a paragraph are never taken for metadata.
+* `before` - Insert above the section heading. In AsciiDoc, these lines directly above the heading belong to the heading, and the content goes above them: block metadata (`[[anchor]]`, `[#id]`, `[attributes]`, `.Title`), line comments (`// ...`) and a conditional directive that wraps the heading (`ifdef::attr[]`). Lines that continue a paragraph are never taken for metadata.
 * `after` - Insert below the section, *including all child sections* (before the next sibling at the same or a higher level).
 * `append` - Insert at the end of the section, below all child sections. This is the same place as `after`.
 

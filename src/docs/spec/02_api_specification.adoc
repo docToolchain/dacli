@@ -298,9 +298,12 @@ Reads the content of a specific section.
     "start_line": 15,
     "end_line": 42
   },
-  "format": "asciidoc"
+  "format": "asciidoc",
+  "hash": "a1b2c3d4"
 }
 ----
+
+`hash` is the section hash. Pass it as `expected_hash` to `update_section` or `insert_content`.
 
 **Response 404:**
 [source,json]
@@ -439,6 +442,9 @@ Searches documentation content.
 
 | `max_results` (int >= 0, optional)
 | Maximum results to return (default: 20). Must be non-negative.
+
+| `whole_word` (bool, optional)
+| Match the query only as a whole word (default: false). Use it for identifiers: "ADR-1" then does not match "ADR-10".
 |===
 
 **Response 200:**
@@ -487,7 +493,7 @@ Updates the content of a section.
 | Whether to preserve the original section title (default: true). When true, the original title is kept regardless of content. When false, the title from the provided content is used (content must include a section title starting with `=` or `#`, otherwise the update fails with error).
 
 | `expected_hash` (string, optional)
-| Hash for optimistic locking - update fails if current content hash doesn't match
+| Section hash for optimistic locking, as returned by `get_section`, `get_metadata` or an earlier `update_section`. The update fails if the section has changed since.
 |===
 
 **Response 200:**
@@ -502,9 +508,12 @@ Updates the content of a section.
     "end_line": 38
   },
   "previous_hash": "a1b2c3d4",
-  "new_hash": "e5f6g7h8"
+  "new_hash": "e5f6g7h8",
+  "hash_scope": "section"
 }
 ----
+
+`new_hash` is the section hash after the update; it serves as `expected_hash` for the next write.
 
 **Response 404:**
 [source,json]
@@ -548,10 +557,13 @@ Inserts content relative to a section.
 | Hierarchical path to reference section
 
 | `position` (string, required)
-| Where to insert: "before" (adds blank line after content if next line is heading), "after" (inserts after section end *including all child sections*), or "append" (inserts at end of section's own content, before children)
+| Where to insert: "before" (above the section heading and the lines that belong to it, see `05_asciidoc_parser.adoc`, Section Boundaries), "after" or "append" (both below the section *and all its child sections*). The inserted content is kept apart from its neighbours by one blank line.
 
 | `content` (string, required)
 | Content to insert
+
+| `expected_hash` (string, optional)
+| Section hash of the reference section for optimistic locking, as returned by `get_section`. The insert fails if the section has changed since.
 |===
 
 **Response 200:**
@@ -562,9 +574,14 @@ Inserts content relative to a section.
   "inserted_at": {
     "file": "chapters/01_introduction.adoc",
     "line": 43
-  }
+  },
+  "previous_hash": "0f1e2d3c",
+  "new_hash": "4b5a6978",
+  "hash_scope": "file"
 }
 ----
+
+`inserted_at.line` is the first line of the inserted content. With `hash_scope` "file" the hashes cover the whole file; they do not serve as `expected_hash`.
 
 '''
 
@@ -633,7 +650,7 @@ Retrieves metadata about the project or a specific section.
   "word_count": 2340,
   "last_modified": "2026-01-19T10:15:00Z",
   "subsection_count": 5,
-  "includes": []
+  "hash": "a1b2c3d4"
 }
 ----
 
@@ -711,7 +728,7 @@ Validates the document structure.
 
 [NOTE]
 ====
-The following tools are planned but not yet implemented. The MCP server currently rebuilds the index automatically after write operations.
+The following tools are planned but not yet implemented. The MCP server rebuilds the index after write operations and whenever a documentation file has changed on disk.
 ====
 
 ==== get_health (planned)

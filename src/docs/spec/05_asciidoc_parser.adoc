@@ -199,6 +199,7 @@ Attributes are substituted **before** path resolution:
 * Offsets of nested includes add up: a file included with `+1` from a file that was itself included with `+1` is shifted by 2.
 * The section records the shift in `level_offset`. The heading in the source file has the level `level - level_offset`; `update_section` writes and checks headings with that source level, so an included `= Title` stays `= Title`.
 * A value in quotes (`leveloffset="+1"`) is accepted. An invalid value is ignored.
+* Only the include option is evaluated. The attribute entry (`:leveloffset: +1` on its own line) is not; headings below it keep the level they are written with.
 
 A heading at level 0 is a document title. An included title without `leveloffset`, or a heading that a negative offset brings to level 0, claims the path of the root document; `validate` then reports `duplicate_path`.
 
@@ -206,9 +207,22 @@ A heading at level 0 is a document title. An included title without `leveloffset
 
 A section starts at its heading line and ends above the next heading in the same file.
 
-Block metadata directly above a heading belongs to that heading, not to the section before it: block anchors (`[[id]]`), block attribute lines (`[#id]`, `[appendix]`) and block titles (`.Title`). The section before it ends above these lines.
+Lines directly above a heading belong to that heading, not to the section before it. The section before it ends above them:
 
-This holds only where a new block can start: after a blank line, a block or table delimiter, another heading or a preprocessor directive. A line that continues a paragraph is text, even if it stands in brackets or starts with a dot.
+* block metadata: block anchors (`[[id]]`), block attribute lines (`[#id]`, `[appendix]`) and block titles (`.Title`)
+* line comments (`// ...`)
+* a conditional directive that opens there (`ifdef::attr[]`, `ifndef::attr[]`, `ifeval::[...]`) and so wraps the heading
+
+Metadata and comments count only where a new block can start: after a blank line, a block or table delimiter, another heading or a preprocessor directive. A line that continues a paragraph is text, even if it stands in brackets or starts with a dot. A conditional directive always starts a block.
+
+A write replaces the whole line range of a section. Two further rules keep a write from damaging a conditional block:
+
+* A heading that a conditional removes is no section, but it ends the section above it. That section therefore never holds the hidden block.
+* A section holds a conditional block whole or not at all. It ends above an `endif::[]` whose opening directive stands above the section, and above an opening directive that is closed below the section. The lines from there to the next heading belong to no section; no write changes them.
+
+Line numbers always refer to the file on disk.
+
+Conditionals are evaluated in the file that is parsed as a document, not in the files it includes. There, lines that a conditional removes are no content of an element (code block, table, list). In an included file every heading is a section, whatever directive wraps it; the rules above protect its directive lines all the same.
 
 A file that is included twice yields two sections for each of its headings. Both cover the same lines.
 
@@ -277,7 +291,7 @@ The author is {author}.
 | `.` (current directory)
 
 | `leveloffset`
-| Global section level offset
+| Global section level offset. Not evaluated as an attribute entry, see Level Offsets
 | `0`
 |===
 

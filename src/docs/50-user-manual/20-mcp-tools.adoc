@@ -8,7 +8,7 @@ dacli provides 10 MCP tools for interacting with documentation projects via the 
 
 === The Index Follows the Files
 
-The server keeps the document structure in memory. Before every tool call it checks whether a documentation file was changed, added or removed since the index was built (`git pull`, an editor, the dacli CLI, another agent) and rebuilds the index if so. Before a write it also compares the content of the target file. A tool call therefore always works on the files as they are on disk; it never writes to line numbers from an older state.
+The server keeps the document structure in memory. Before every tool call it checks whether a documentation file was changed, added or removed since the index was built (`git pull`, an editor, the dacli CLI, another agent) and rebuilds the index if so. Before a write it also compares the content of the target file. A write therefore never goes to line numbers from an older state. A read notices a change by the modification time and the size of a file; a change that keeps both stays unnoticed until the next write to that file or the next other change.
 
 == Navigation Tools
 
@@ -260,7 +260,7 @@ Insert content relative to a section.
 |===
 
 .Position Options
-- `before` - Insert above the section heading and above its block metadata (`[[anchor]]`, `[#id]`, `.Title`)
+- `before` - Insert above the section heading and above the lines that belong to it: block metadata (`[[anchor]]`, `[#id]`, `.Title`), line comments and an `ifdef`/`ifndef` directive that wraps the heading
 - `after` - Insert below the section, *including all child sections*
 - `append` - Insert at the end of the section, below all child sections (the same place as `after`)
 
