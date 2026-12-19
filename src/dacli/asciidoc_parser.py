@@ -88,6 +88,30 @@ def is_block_metadata_line(line: str) -> bool:
     return BLOCK_METADATA_PATTERN.match(line) is not None
 
 
+def apply_level_offset(option: str | None, current_offset: int) -> int:
+    """Compute the heading level offset inside an include (Issue #19).
+
+    Args:
+        option: Value of the include option leveloffset. "+1" and "-1" are
+                relative to the current offset, "1" is absolute. None means
+                the option is absent.
+        current_offset: Offset in effect where the include directive stands
+
+    Returns:
+        The offset for the lines of the included file. An invalid value
+        leaves the offset unchanged.
+    """
+    if option is None:
+        return current_offset
+    try:
+        value = int(option)
+    except ValueError:
+        return current_offset
+    if option.startswith(("+", "-")):
+        return current_offset + value
+    return value
+
+
 class CircularIncludeError(Exception):
     """Raised when a circular include is detected."""
 
@@ -296,10 +320,12 @@ class AsciidocStructureParser:
         lines = self._filter_conditionals(lines, attributes)
 
         # Expand includes and collect include info
-        expanded_lines, includes = self._expand_includes(lines, file_path, _depth, current_chain)
+        expanded_lines, includes, level_offsets = self._expand_includes(
+            lines, file_path, _depth, current_chain
+        )
 
         # Parse sections with attribute substitution
-        sections, title = self._parse_sections(expanded_lines, file_path, attributes)
+        sections, title = self._parse_sections(expanded_lines, file_path, attributes, level_offsets)
 
         # Calculate end_line for all sections
         self._compute_end_lines(sections, expanded_lines)
@@ -327,7 +353,12 @@ class AsciidocStructureParser:
         file_path: Path,
         depth: int,
         include_chain: list[Path],
-    ) -> tuple[list[tuple[str, Path, int, SourceLocation | None]], list[IncludeInfo]]:
+        level_offset: int = 0,
+    ) -> tuple[
+        list[tuple[str, Path, int, SourceLocation | None]],
+        list[IncludeInfo],
+        list[int],
+    ]:
         """Expand include directives in lines.
 
         Args:
@@ -335,15 +366,19 @@ class AsciidocStructureParser:
             file_path: Path to the source file
             depth: Current include depth
             include_chain: Chain of files for circular include detection
+            level_offset: Heading level offset in effect for these lines,
+                          set by leveloffset on the enclosing includes (Issue #19)
 
         Returns:
-            Tuple of (expanded lines with source info, list of IncludeInfo)
+            Tuple of (expanded lines with source info, list of IncludeInfo,
+            heading level offset of every expanded line)
 
         Raises:
             CircularIncludeError: If a circular include is detected
         """
         expanded: list[tuple[str, Path, int, SourceLocation | None]] = []
         includes: list[IncludeInfo] = []
+        level_offsets: list[int] = []
 
         for line_num, line in enumerate(lines, start=1):
             match = INCLUDE_PATTERN.match(line)
@@ -382,12 +417,16 @@ class AsciidocStructureParser:
                     # Create resolved_from reference
                     resolved_from = SourceLocation(file=file_path, line=line_num)
 
-                    # Recursively expand includes in the included file
+                    # Recursively expand includes in the included file.
+                    # Issue #19: leveloffset shifts its headings; offsets of
+                    # nested includes add up and end with the include.
                     new_chain = include_chain + [target_path]
-                    nested_expanded, nested_includes = self._expand_includes(
-                        included_lines, target_path, depth + 1, new_chain
+                    nested_offset = apply_level_offset(options.get("leveloffset"), level_offset)
+                    nested_expanded, nested_includes, nested_offsets = self._expand_includes(
+                        included_lines, target_path, depth + 1, new_chain, nested_offset
                     )
                     includes.extend(nested_includes)
+                    level_offsets.extend(nested_offsets)
 
                     # Add expanded lines with resolved_from info
                     for inc_line, inc_file, inc_line_num, inc_resolved in nested_expanded:
@@ -396,8 +435,9 @@ class AsciidocStructureParser:
                         expanded.append((inc_line, inc_file, inc_line_num, final_resolved))
             else:
                 expanded.append((line, file_path, line_num, None))
+                level_offsets.append(level_offset)
 
-        return expanded, includes
+        return expanded, includes, level_offsets
 
     def _parse_attributes(self, lines: list[str]) -> dict[str, str]:
         """Parse document attributes from lines.
@@ -543,6 +583,7 @@ class AsciidocStructureParser:
         lines: list[tuple[str, Path, int, SourceLocation | None]],
         file_path: Path,
         attributes: dict[str, str] | None = None,
+        level_offsets: list[int] | None = None,
     ) -> tuple[list[Section], str]:
         """Parse sections from document lines.
 
@@ -550,6 +591,8 @@ class AsciidocStructureParser:
             lines: Expanded lines with source info (line, file, line_num, resolved_from)
             file_path: Path to the main source file
             attributes: Document attributes for substitution
+            level_offsets: Heading level offset of every line, as set by
+                           include::...[leveloffset=...] (Issue #19)
 
         Returns:
             Tuple of (list of top-level sections, document title)
@@ -570,6 +613,8 @@ class AsciidocStructureParser:
 
         if attributes is None:
             attributes = {}
+        if level_offsets is None:
+            level_offsets = [0] * len(lines)
 
         sections: list[Section] = []
         section_stack: list[Section] = []
@@ -595,7 +640,9 @@ class AsciidocStructureParser:
         in_delimited_block = False
         in_table = False
 
-        for line_text, source_file, line_num, resolved_from in lines:
+        for (line_text, source_file, line_num, resolved_from), level_offset in zip(
+            lines, level_offsets, strict=True
+        ):
             # Issue #207: Track delimited blocks (----, ...., ****, ====, ____)
             if BLOCK_DELIMITER_PATTERN.match(line_text):
                 in_delimited_block = not in_delimited_block
@@ -616,7 +663,9 @@ class AsciidocStructureParser:
                 raw_title = match.group(2).strip()
                 # Substitute attribute references in title
                 title = self._substitute_attributes(raw_title, attributes)
-                level = len(equals) - 1  # = is level 0, == is level 1, etc.
+                source_level = len(equals) - 1  # = is level 0, == is level 1, etc.
+                # Issue #19: An include with leveloffset shifts the level
+                level = max(0, source_level + level_offset)
 
                 # Create section with proper source location
                 source_location = SourceLocation(
@@ -632,6 +681,7 @@ class AsciidocStructureParser:
                     source_location=source_location,
                     children=[],
                     anchor=None,
+                    level_offset=level - source_level,
                 )
 
                 # Document title (level 0)

@@ -60,6 +60,9 @@ class Section:
         source_location: Position in the source file
         children: Child sections (sub-sections)
         anchor: Optional explicit anchor ID (e.g., [[anchor]])
+        level_offset: Shift that an include with leveloffset applied to this
+                      section. The heading in the source file has the level
+                      `level - level_offset` (Issue #19).
     """
 
     title: str
@@ -68,6 +71,7 @@ class Section:
     source_location: SourceLocation
     children: list["Section"] = field(default_factory=list)
     anchor: str | None = None
+    level_offset: int = 0
 
 
 @dataclass

@@ -177,6 +177,10 @@ def update_section(
     if expected_hash is not None and expected_hash != previous_hash:
         return _hash_conflict(expected_hash, previous_hash)
 
+    # Issue #19: The heading in the file has the level it had before an
+    # include with leveloffset shifted it.
+    source_level = section.level - section.level_offset
+
     # Prepare content
     new_content = content
     if preserve_title:
@@ -196,10 +200,10 @@ def update_section(
         file_ext = file_path.suffix.lower()
         if file_ext in (".adoc", ".asciidoc"):
             # AsciiDoc: level 0 = "=", level 1 = "==", etc.
-            level_markers = "=" * (section.level + 1)
+            level_markers = "=" * (source_level + 1)
         else:
             # Markdown: level 1 = "#", level 2 = "##", etc.
-            level_markers = "#" * section.level
+            level_markers = "#" * source_level
         new_content = f"{level_markers} {section.title}\n\n{new_content}"
     else:
         # Issue #195: When preserve_title is False, content must include a title
@@ -225,7 +229,7 @@ def update_section(
 
         # Issue #245: Always reject heading level changes to prevent
         # hierarchy corruption, even for sections without children.
-        if new_level != section.level:
+        if new_level != source_level:
             if section.children:
                 reason = (
                     f"because section '{normalized_path}' has "
@@ -236,12 +240,12 @@ def update_section(
                 reason = (
                     "because it would corrupt the document hierarchy. "
                     f"Section '{normalized_path}' must remain at "
-                    f"heading level {section.level}."
+                    f"heading level {source_level}."
                 )
             return {
                 "success": False,
                 "error": (
-                    f"Cannot change heading level from {section.level} to {new_level} {reason}"
+                    f"Cannot change heading level from {source_level} to {new_level} {reason}"
                 ),
             }
 
