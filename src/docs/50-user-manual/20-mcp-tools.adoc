@@ -6,6 +6,10 @@
 
 dacli provides 10 MCP tools for interacting with documentation projects via the Model Context Protocol. These tools enable LLMs to navigate, read, search, and modify documentation.
 
+=== The Index Follows the Files
+
+The server keeps the document structure in memory. Before every tool call it checks whether a documentation file was changed, added or removed since the index was built (`git pull`, an editor, the dacli CLI, another agent) and rebuilds the index if so. Before a write it also compares the content of the target file. A tool call therefore always works on the files as they are on disk; it never writes to line numbers from an older state.
+
 == Navigation Tools
 
 === get_structure
@@ -99,9 +103,12 @@ Read the content of a specific section.
     "start_line": 15,
     "end_line": 42
   },
-  "format": "asciidoc"
+  "format": "asciidoc",
+  "hash": "a1b2c3d4"
 }
 ----
+
+`hash` is the section hash. Pass it as `expected_hash` to `update_section` or `insert_content` to make sure the section did not change since you read it.
 
 .Error Response (with suggestions)
 [source,json]
@@ -169,9 +176,10 @@ Full-text search across documentation.
 |===
 | Parameter | Type | Default | Description
 
-| `query` | string | - | Search query (case-insensitive)
+| `query` | string | - | Search query (case-insensitive, matches substrings of titles and content)
 | `scope` | string \| null | null | Path prefix to limit search scope
-| `max_results` | int | 50 | Maximum results to return (must be >= 0)
+| `max_results` | int | 20 | Maximum results to return (must be >= 0)
+| `whole_word` | bool | false | Match whole words only. Use it for identifiers: `R-021` then finds `R-021` but not `ADR-021`
 |===
 
 .Returns
@@ -194,6 +202,7 @@ Full-text search across documentation.
 .Example
 ----
 search(query="database", scope="architecture")
+search(query="R-021", whole_word=true)
 ----
 
 == Document Manipulation
@@ -210,7 +219,7 @@ Update the content of a section with optimistic locking support.
 | `path` | string | - | Section path using dot notation
 | `content` | string | - | New section content
 | `preserve_title` | bool | true | Keep original title if content doesn't include one
-| `expected_hash` | string \| null | null | Hash for optimistic locking
+| `expected_hash` | string \| null | null | Section hash for optimistic locking, as returned by `get_section` or `get_metadata`
 |===
 
 .Returns
@@ -224,15 +233,16 @@ Update the content of a section with optimistic locking support.
     "line": 15
   },
   "previous_hash": "a1b2c3d4",
-  "new_hash": "e5f6g7h8"
+  "new_hash": "e5f6g7h8",
+  "hash_scope": "section"
 }
 ----
 
 .Optimistic Locking Workflow
-1. Read section with `get_section` - note the content
-2. Compute or receive hash of current content
-3. Call `update_section` with `expected_hash`
-4. If hash mismatch, update fails with conflict error
+1. Read the section with `get_section` and keep its `hash`
+2. Call `update_section` with that value as `expected_hash`
+3. If the section changed in between, the update fails with a hash conflict and returns `current_hash`
+4. `new_hash` of a successful update is the section hash for the next update
 
 === insert_content
 
@@ -246,12 +256,15 @@ Insert content relative to a section.
 | `path` | string | Reference section path
 | `position` | string | `before`, `after`, or `append`
 | `content` | string | Content to insert
+| `expected_hash` | string \| null | Optional hash of the reference section, as returned by `get_section` or `get_metadata`. The insert fails if that section changed
 |===
 
 .Position Options
-- `before` - Insert before section heading (adds blank line after content if needed)
-- `after` - Insert after section end, *including all child sections*
-- `append` - Append at end of section's own content (before children)
+- `before` - Insert above the section heading and above its block metadata (`[[anchor]]`, `[#id]`, `.Title`)
+- `after` - Insert below the section, *including all child sections*
+- `append` - Insert at the end of the section, below all child sections (the same place as `after`)
+
+Inserted content is always a block of its own: one blank line separates it from non-blank text before and after it.
 
 .Returns
 [source,json]
@@ -263,9 +276,12 @@ Insert content relative to a section.
     "line": 50
   },
   "previous_hash": "a1b2c3d4",
-  "new_hash": "e5f6g7h8"
+  "new_hash": "e5f6g7h8",
+  "hash_scope": "file"
 }
 ----
+
+`inserted_at.line` is the line of the first inserted content line. `previous_hash` and `new_hash` cover the whole file (`hash_scope` is `file`); they cannot be used as `expected_hash`.
 
 == Meta-Information
 
@@ -303,7 +319,8 @@ Get project or section metadata.
   "file": "/docs/chapters/09_decisions.adoc",
   "word_count": 2340,
   "last_modified": "2026-01-19T10:15:00+00:00",
-  "subsection_count": 5
+  "subsection_count": 5,
+  "hash": "a1b2c3d4"
 }
 ----
 
@@ -395,14 +412,16 @@ search(query="python")
 === Updating Documentation
 
 ----
-# Read current content
-get_section(path="api.endpoints")
+# Read current content and its hash
+get_section(path="api.endpoints")     # -> {..., "hash": "a1b2c3d4"}
 
-# Update with new content (preserving title)
+# Update with new content (preserving title).
+# Fails if the section changed since it was read.
 update_section(
   path="api.endpoints",
   content="New endpoint documentation...",
-  preserve_title=true
+  preserve_title=true,
+  expected_hash="a1b2c3d4"
 )
 
 # Add a new section after existing one

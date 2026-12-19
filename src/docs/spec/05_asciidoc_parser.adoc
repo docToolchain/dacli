@@ -167,16 +167,20 @@ Attributes are substituted **before** path resolution:
 | Option | Description | Support
 
 | `leveloffset=+n`
-| Increase section level by n
+| Increase section level by n, relative to the level offset at the include directive
 | ✓ Full
 
 | `leveloffset=-n`
-| Decrease section level by n
+| Decrease section level by n; a level never drops below 0
+| ✓ Full
+
+| `leveloffset=n`
+| Set the section level offset to n for the included file
 | ✓ Full
 
 | `lines=n..m`
 | Include only lines n to m
-| ✓ Full
+| ✗ Not yet implemented (https://github.com/docToolchain/dacli/issues/19[#19])
 
 | `tag=name`
 | Include only tagged region
@@ -186,6 +190,17 @@ Attributes are substituted **before** path resolution:
 | Add indentation
 | ✗ Not supported
 |===
+
+==== Level Offsets
+
+`leveloffset` lets a file work standalone and as an include: the file keeps its own document title (`= Title`), and the including document shifts its headings.
+
+* The offset applies to the included file only and ends with the include.
+* Offsets of nested includes add up: a file included with `+1` from a file that was itself included with `+1` is shifted by 2.
+* The section records the shift in `level_offset`. The heading in the source file has the level `level - level_offset`; `update_section` writes and checks headings with that source level, so an included `= Title` stays `= Title`.
+* An invalid value is ignored.
+
+An included document title without `leveloffset` stays at level 0. It then claims the path of the root document, and `validate` reports `duplicate_path`.
 
 === Source Mapping
 

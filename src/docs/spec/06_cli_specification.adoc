@@ -24,6 +24,8 @@ Options:
   --help              Show help
 ----
 
+**Output encoding:** dacli writes UTF-8. JSON and YAML output keep non-ASCII characters as they are (`"Übersicht"`, not `"\u00dcbersicht"`). If `PYTHONIOENCODING` names another encoding, dacli uses that encoding and escapes non-ASCII characters in JSON and YAML, so that every character can be written.
+
 == Help System
 
 === Command Groups
@@ -140,7 +142,8 @@ $ dacli section my-doc:introduction
   "path": "my-doc:introduction",
   "title": "Introduction",
   "content": "== Introduction\n\nThis section...",
-  "format": "asciidoc"
+  "format": "asciidoc",
+  "hash": "a1b2c3d4"
 }
 
 # Read a nested section (Level 2)
@@ -151,6 +154,9 @@ $ dacli section my-doc:introduction.goals
   "content": "=== Goals\n\nThese are...",
   "format": "asciidoc"
 }
+
+# `hash` is the section hash. Pass it as --expected-hash to `update` or `insert`
+# to make sure the section did not change since you read it.
 
 # Error: Path not found with helpful hint (Issue #198)
 $ dacli section my-doc:intro:goals
@@ -208,13 +214,16 @@ Searches the documentation.
 
 [source,bash]
 ----
-dacli search <QUERY> [--scope PATH] [--max-results N] [--limit N]
+dacli search <QUERY> [--scope PATH] [--max-results N] [--limit N] [--word]
 ----
+
+The search matches substrings of section titles and section content and ignores case.
 
 **Options:**
 
 * `--max-results N`, `--limit N`: Maximum results to return (default: 20, aliases)
 * `--scope PATH`: Restrict search to path prefix. Warns if scope path doesn't exist in the documentation structure.
+* `--word`: Match whole words only. The query matches only where no letter, digit, underscore or hyphen touches it. Use it to look up identifiers: `dacli search "R-021" --word` finds `R-021` but not `ADR-021` or `CR-021`. The query is always taken literally, never as a regular expression.
 
 **Example:**
 [source,bash]
@@ -297,7 +306,8 @@ $ dacli metadata architecture.decisions
   "path": "architecture.decisions",
   "title": "Architecture Decisions",
   "word_count": 2340,
-  "subsection_count": 5
+  "subsection_count": 5,
+  "hash": "a1b2c3d4"
 }
 ----
 
@@ -332,19 +342,26 @@ Updates the content of a section.
 
 [source,bash]
 ----
-dacli update <PATH> --content "..." [--no-preserve-title] [--expected-hash HASH]
+dacli update <PATH> --content "..." [--raw] [--no-preserve-title] [--expected-hash HASH]
 ----
 
+[[content-input]]
 **Content Input:**
 
 * Direct string: `--content "New content here"`
-* Escape sequences: `--content "Line 1\nLine 2"` (converts `\n` to actual newlines)
-* From stdin: `--content -` (reads from stdin)
+* Escape sequences: `--content "Line 1\nLine 2"`. The sequences `\n`, `\t` and `\r` become newline, tab and carriage return. Write `\\` for a literal backslash.
+* Literal string: `--content '...' --raw` takes the content as it is, without escape processing.
+* From stdin: `--content -` reads the content verbatim from stdin.
+
+WARNING: Escape processing changes source code examples that contain `\n` or `\t` literally (`print("a\nb")`, regular expressions, JSON strings, Windows paths). Pass such content through stdin or with `--raw`.
 
 **Options:**
 
+* `--raw` - Do not convert `\n`, `\t` and `\r` in `--content`.
 * `--no-preserve-title` - Use title from provided content instead of preserving original title. When this flag is set, the content *must* include a section title (starting with `=` for AsciiDoc or `#` for Markdown), otherwise the update will fail. This allows changing the section title while maintaining document structure.
-* `--expected-hash HASH` - Hash for optimistic locking (see examples below)
+* `--expected-hash HASH` - Section hash for optimistic locking. `section` and `metadata` return it as `hash`. The update fails with a hash conflict if the section changed in the meantime.
+
+**Result hashes:** `previous_hash` and `new_hash` are section hashes (`"hash_scope": "section"`). `new_hash` is the hash the next `section` call returns, so it can serve as `--expected-hash` for the next update.
 
 **Examples:**
 [source,bash]
@@ -355,8 +372,13 @@ $ dacli update introduction --content "First paragraph.\n\nSecond paragraph."
   "success": true,
   "path": "introduction",
   "previous_hash": "a1b2c3d4",
-  "new_hash": "e5f6g7h8"
+  "new_hash": "e5f6g7h8",
+  "hash_scope": "section"
 }
+
+# Read, modify, write: fails if someone changed the section in between
+$ dacli --format json section introduction        # {..., "hash": "a1b2c3d4"}
+$ dacli update introduction --content - --expected-hash a1b2c3d4 < new.adoc
 
 # Read content from stdin (useful for multi-line content)
 $ cat new_content.txt | dacli update introduction --content -
@@ -385,22 +407,25 @@ Inserts content relative to a section.
 
 [source,bash]
 ----
-dacli insert <PATH> --position before|after|append --content "..."
+dacli insert <PATH> --position before|after|append --content "..." [--raw] [--expected-hash HASH]
 ----
 
 **Position Options:**
 
-* `before` - Insert before the section heading. Adds blank line after content if next line is a heading.
-* `after` - Insert after the section end, *including all child sections* (before next sibling at same or higher level)
-* `append` - Insert at end of section's own content (before any child sections)
+* `before` - Insert above the section heading. In AsciiDoc, block metadata directly above the heading (`[[anchor]]`, `[#id]`, `[attributes]`, `.Title`) belongs to the heading; the content goes above it.
+* `after` - Insert below the section, *including all child sections* (before the next sibling at the same or a higher level).
+* `append` - Insert at the end of the section, below all child sections. This is the same place as `after`.
 
-**Content Input:**
+**Content Input:** as for <<content-input,`update`>>: escape sequences, `--raw`, or `--content -` for stdin.
 
-* Direct string: `--content "New content"`
-* Escape sequences: `--content "## Section\n\nContent"` (converts `\n` to newlines)
-* From stdin: `--content -` (reads from stdin)
+**Options:**
 
-NOTE: When inserting content that starts with a heading (`#` or `=`) after existing content, a blank line is automatically added for proper formatting.
+* `--raw` - Do not convert `\n`, `\t` and `\r` in `--content`.
+* `--expected-hash HASH` - Hash of the reference section (from `section` or `metadata`). The insert fails with a hash conflict if that section changed in the meantime.
+
+NOTE: Inserted content is always a block of its own. dacli puts one blank line between it and non-blank text before or after it, whatever the content starts with. Blank lines at the start and end of the content are dropped.
+
+**Result:** `inserted_at.line` is the line of the first inserted content line. `previous_hash` and `new_hash` cover the whole file (`"hash_scope": "file"`); they cannot be used as `--expected-hash`.
 
 **Examples:**
 [source,bash]
@@ -409,7 +434,10 @@ NOTE: When inserting content that starts with a heading (`#` or `=`) after exist
 $ dacli insert architecture --position after --content "== New Section\n\nContent..."
 {
   "success": true,
-  "inserted_at": {"file": "arc42.adoc", "line": 150}
+  "inserted_at": {"file": "arc42.adoc", "line": 150},
+  "previous_hash": "a1b2c3d4",
+  "new_hash": "e5f6g7h8",
+  "hash_scope": "file"
 }
 
 # Insert from stdin (for complex multi-line content)
