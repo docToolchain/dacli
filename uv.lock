@@ -427,7 +427,7 @@ wheels = [
 
 [[package]]
 name = "dacli"
-version = "0.4.38"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
