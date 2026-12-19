@@ -300,12 +300,12 @@ _Updated by `/risk-mitigate` on 2026-02-11_
 | CI Build & Unit Tests | ✅ Vorhanden | GitHub Actions (`.github/workflows/test.yml`), 713 tests with coverage |
 | **Tier 2 — Extended Assurance** | | |
 | SAST | ✅ Eingerichtet | CodeQL security-extended (commit fead47e) |
-| AI Code Review | ✅ Vorhanden | `.github/workflows/claude-code-review.yml` |
+| AI Code Review | ⚠️ Manuell | On demand in a Claude Code session; the workflow `claude-code-review.yml` was removed on 2026-12-19 |
 | Property-Based Tests | ✅ Eingerichtet | Hypothesis (`tests/test_property_based.py`, commit 87a965d) |
 | SonarQube Quality Gate | ✅ Eingerichtet | SonarCloud (`.github/workflows/sonarcloud.yml`, commit fb4c8ad) |
 | Sampling Review (~20%) | ✅ Eingerichtet | `.github/PR_REVIEW_POLICY.md` (commit efb868f) |
 
-**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 5/5 (100%)** ✅
+**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 4/5 (80%)** — AI Code Review is no longer automated
 
 **Security fixes applied**: cryptography>=46.0.5, pip 26.0.1 (commit 7766e90)
 
@@ -337,12 +337,12 @@ _Updated by `/risk-mitigate` on 2026-02-11_
 | CI Build & Unit Tests | ✅ Vorhanden | GitHub Actions (`.github/workflows/test.yml`), 713 tests with coverage |
 | **Tier 2 — Extended Assurance** | | |
 | SAST | ✅ Eingerichtet | CodeQL security-extended (commit fead47e) |
-| AI Code Review | ✅ Vorhanden | `.github/workflows/claude-code-review.yml` |
+| AI Code Review | ⚠️ Manuell | On demand in a Claude Code session; the workflow `claude-code-review.yml` was removed on 2026-12-19 |
 | Property-Based Tests | ✅ Eingerichtet | Hypothesis (`tests/test_property_based.py`, commit 87a965d) |
 | SonarQube Quality Gate | ✅ Eingerichtet | SonarCloud (`.github/workflows/sonarcloud.yml`, commit fb4c8ad) |
 | Sampling Review (~20%) | ✅ Eingerichtet | `.github/PR_REVIEW_POLICY.md` (commit efb868f) |
 
-**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 5/5 (100%)** ✅
+**Tier 1 completion: 4/4 (100%)** | **Tier 2 completion: 4/5 (80%)** — AI Code Review is no longer automated
 
 **Security fixes applied**: cryptography>=46.0.5, pip 26.0.1 (commit 7766e90)
 

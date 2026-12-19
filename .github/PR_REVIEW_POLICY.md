@@ -127,7 +127,7 @@ For PRs marked as AI-assisted (commits from `R{AI}f D. Müller`):
 
 - **Apply normal review rules** - AI assistance doesn't bypass review requirements
 - **Extra scrutiny for**: Security-sensitive code, complex logic, edge cases
-- **AI Code Review workflow** runs automatically on all PRs
+- **AI code review** does not run automatically; request it on demand in a Claude Code session
 
 ## Responsibilities
 
