@@ -75,3 +75,40 @@ def test_excluded_heading_is_still_no_section(tmp_path: Path):
     index = build(tmp_path)
     assert index.get_section("doc:hidden") is None
     assert index.get_section("doc:a").source_location.line == 7
+
+
+LISTING = (
+    "= Doc\n:foo:\n\n== A\n\n[source,python]\n----\n"
+    "line1\nifdef::foo[]\nline2\nendif::[]\nline3\n----\n"
+)
+TABLE = "= Doc\n:foo:\n\n== A\n\n|===\n|a\nifndef::foo[]\n|hidden\nendif::[]\n|b\n|===\n"
+
+
+class TestElementContentAroundConditionals:
+    """Directive lines and excluded lines are no part of a block's content.
+
+    Keeping the line numbers must not turn them into blank lines of a code
+    block or a table (UC-05).
+    """
+
+    def parse(self, tmp_path: Path, text: str):
+        doc = tmp_path / "doc.adoc"
+        doc.write_text(text, encoding="utf-8")
+        return AsciidocStructureParser(base_path=tmp_path).parse_file(doc)
+
+    def test_code_block_content_has_no_blank_lines_for_directives(self, tmp_path: Path):
+        (code,) = [e for e in self.parse(tmp_path, LISTING).elements if e.type == "code"]
+
+        assert code.attributes["content"] == "line1\nline2\nline3"
+
+    def test_table_content_has_no_blank_lines_for_excluded_rows(self, tmp_path: Path):
+        (table,) = [e for e in self.parse(tmp_path, TABLE).elements if e.type == "table"]
+
+        assert table.attributes["content"] == "|a\n|b"
+
+    def test_element_lines_still_match_the_file(self, tmp_path: Path):
+        (code,) = [e for e in self.parse(tmp_path, LISTING).elements if e.type == "code"]
+
+        assert LISTING.splitlines()[code.source_location.line - 1] == "----"
+        assert LISTING.splitlines()[code.source_location.end_line - 1] == "----"
+        assert code.source_location.end_line == 13

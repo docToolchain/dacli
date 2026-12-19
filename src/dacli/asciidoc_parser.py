@@ -361,10 +361,12 @@ class AsciidocStructureParser:
         # Parse attributes first (they can be used in sections)
         attributes = self._parse_attributes(lines)
 
-        # Filter conditional blocks (ifdef/ifndef/endif) before include expansion
+        # Evaluate conditional blocks (ifdef/ifndef/endif) before include expansion
         # so that ifdef can control whether includes are processed (Issue #14).
         # Removed lines stay as empty lines, so line numbers match the file.
-        lines = self._filter_conditionals(lines, attributes)
+        evaluated = self._evaluate_conditionals(lines, attributes)
+        removed_lines = {num for num, line in enumerate(evaluated, start=1) if line is None}
+        lines = [line or "" for line in evaluated]
 
         # Expand includes and collect include info
         expanded_lines, includes, level_offsets = self._expand_includes(
@@ -377,8 +379,14 @@ class AsciidocStructureParser:
         # Calculate end_line for all sections
         self._compute_end_lines(sections, expanded_lines)
 
-        # Parse elements with section context
-        elements, parse_warnings = self._parse_elements(expanded_lines, sections, attributes)
+        # Parse elements with section context. Removed lines are no content:
+        # a code block or table must not show them as blank lines.
+        content_lines = [
+            entry
+            for entry in expanded_lines
+            if not (entry[1] == file_path and entry[2] in removed_lines)
+        ]
+        elements, parse_warnings = self._parse_elements(content_lines, sections, attributes)
 
         # Parse cross-references
         cross_references = self._parse_cross_references(expanded_lines)
@@ -513,8 +521,10 @@ class AsciidocStructureParser:
 
         return attributes
 
-    def _filter_conditionals(self, lines: list[str], attributes: dict[str, str]) -> list[str]:
-        """Filter lines based on ifdef/ifndef/endif conditional blocks (Issue #14).
+    def _evaluate_conditionals(
+        self, lines: list[str], attributes: dict[str, str]
+    ) -> list[str | None]:
+        """Evaluate ifdef/ifndef/endif conditional blocks (Issue #14).
 
         Processes conditional directives and returns only the lines that should
         be included based on the current attribute definitions.
@@ -530,11 +540,11 @@ class AsciidocStructureParser:
             attributes: Known document attributes
 
         Returns:
-            List of the same length as `lines`. Directive lines and excluded
-            content are replaced by empty lines, so that every remaining line
-            keeps its line number in the file.
+            List of the same length as `lines`, so that every remaining line
+            keeps its line number in the file. None stands for a line that
+            is no part of the document: a directive line or excluded content.
         """
-        result: list[str] = []
+        result: list[str | None] = []
         # Stack of booleans: True = currently including content
         # When empty, we're at top level (always including)
         condition_stack: list[bool] = []
@@ -557,12 +567,12 @@ class AsciidocStructureParser:
                             attributes[attr_match.group(1)] = attr_match.group(2).strip()
                         result.append(inline_content)
                     else:
-                        result.append("")
+                        result.append(None)
                 else:
                     # Block form: push condition onto stack
                     currently_including = self._is_including(condition_stack)
                     condition_stack.append(currently_including and condition_met)
-                    result.append("")
+                    result.append(None)
                 continue
 
             # Check for ifndef::attr[] or ifndef::attr[inline content]
@@ -580,12 +590,12 @@ class AsciidocStructureParser:
                             attributes[attr_match.group(1)] = attr_match.group(2).strip()
                         result.append(inline_content)
                     else:
-                        result.append("")
+                        result.append(None)
                 else:
                     # Block form: push condition onto stack
                     currently_including = self._is_including(condition_stack)
                     condition_stack.append(currently_including and condition_met)
-                    result.append("")
+                    result.append(None)
                 continue
 
             # Check for endif::[] or endif::attr[]
@@ -593,7 +603,7 @@ class AsciidocStructureParser:
             if endif_match:
                 if condition_stack:
                     condition_stack.pop()
-                result.append("")
+                result.append(None)
                 continue
 
             # Track attribute definitions inside conditional blocks
@@ -603,9 +613,23 @@ class AsciidocStructureParser:
                     attributes[attr_match.group(1)] = attr_match.group(2).strip()
                 result.append(line)
             else:
-                result.append("")
+                result.append(None)
 
         return result
+
+    def _filter_conditionals(self, lines: list[str], attributes: dict[str, str]) -> list[str]:
+        """Filter lines based on ifdef/ifndef/endif conditional blocks (Issue #14).
+
+        Args:
+            lines: Raw document lines
+            attributes: Known document attributes
+
+        Returns:
+            List of the same length as `lines`. Directive lines and excluded
+            content are replaced by empty lines, so that every remaining line
+            keeps its line number in the file.
+        """
+        return [line or "" for line in self._evaluate_conditionals(lines, attributes)]
 
     @staticmethod
     def _is_including(condition_stack: list[bool]) -> bool:
