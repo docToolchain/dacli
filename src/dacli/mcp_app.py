@@ -23,15 +23,17 @@ from fastmcp import FastMCP
 
 from dacli import __version__
 from dacli.asciidoc_parser import AsciidocStructureParser
-from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
+from dacli.file_handler import FileReadError, FileSystemHandler
 from dacli.file_utils import find_doc_files
 from dacli.index_builder import build_index as _build_index
 from dacli.index_freshness import IndexFreshness
 from dacli.markdown_parser import MarkdownStructureParser
 from dacli.services import (
-    compute_hash,
     get_project_metadata,
     get_section_metadata,
+)
+from dacli.services import (
+    insert_content as service_insert_content,
 )
 from dacli.services import (
     update_section as service_update_section,
@@ -39,8 +41,7 @@ from dacli.services import (
 from dacli.services import (
     validate_structure as service_validate_structure,
 )
-from dacli.services.content_service import _get_section_end_line
-from dacli.structure_index import Section, StructureIndex
+from dacli.structure_index import StructureIndex
 
 # Configure logging to stderr (stdout is reserved for MCP protocol)
 logging.basicConfig(
@@ -49,58 +50,6 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 logger = logging.getLogger(__name__)
-
-
-def _get_section_append_line(
-    section: Section,
-    index: StructureIndex,
-    file_handler,
-) -> int:
-    """Get the line number where content should be appended (after all descendants).
-
-    Issue #229: For 'after' position, we need to find the end of the last descendant
-    section, not just the end of the section's own content.
-
-    Args:
-        section: The parent section to append to
-        index: Structure index for finding related sections
-        file_handler: File handler for reading files
-
-    Returns:
-        The line number where content should be inserted (1-based)
-    """
-    file_path = section.source_location.file
-    all_sections = index.get_sections_by_file(file_path)
-
-    # Find all descendants (sections whose path starts with parent path)
-    parent_path = section.path
-    descendants = []
-    for s in all_sections:
-        # Skip the parent itself
-        if s.path == parent_path:
-            continue
-        # Check if this is a descendant
-        # Level 1 children use ":" separator (e.g., "doc:child")
-        # Nested children use "." separator (e.g., "doc:child.grandchild")
-        if parent_path == "":
-            # Root document - all sections are descendants
-            if s.path != "":
-                descendants.append(s)
-        elif s.path.startswith(parent_path + ":") or s.path.startswith(parent_path + "."):
-            descendants.append(s)
-
-    if not descendants:
-        # No children, use section's own end line
-        return _get_section_end_line(section, file_path, file_handler)
-
-    # Find the descendant with the highest end line
-    max_end_line = _get_section_end_line(section, file_path, file_handler)
-    for desc in descendants:
-        desc_end = _get_section_end_line(desc, file_path, file_handler)
-        if desc_end > max_end_line:
-            max_end_line = desc_end
-
-    return max_end_line
 
 
 def create_mcp_server(
@@ -508,119 +457,28 @@ def create_mcp_server(
         Args:
             path: Hierarchical path to the reference section using dot notation
                   (e.g., 'my-doc.introduction').
-            position: Where to insert - 'before' (before section start),
-                      'after' (after section end), or 'append' (at end of
-                      section, before children).
-            content: Content to insert.
+            position: Where to insert - 'before' (above the section heading),
+                      'after' or 'append' (below the section and all its
+                      child sections).
+            content: Content to insert. A blank line separates it from the
+                     text before and after it.
 
         Returns:
-            Success status with 'success' and 'inserted_at' location.
+            Success status with 'success', 'inserted_at' (file and line of
+            the first inserted line), 'previous_hash' and 'new_hash'.
         """
-        if position not in ("before", "after", "append"):
-            return {
-                "success": False,
-                "error": f"Invalid position '{position}'. Use 'before', 'after', or 'append'.",
-            }
-
-        # The index uses paths without leading slash
-        normalized_path = path.lstrip("/")
-
-        refresh_before_write(normalized_path)
-        section = index.get_section(normalized_path)
-        if section is None:
-            return {"success": False, "error": f"Section '{normalized_path}' not found"}
-
-        file_path = section.source_location.file
-        start_line = section.source_location.line
-
-        # Prepare content
-        insert_content = content
-        if not insert_content.endswith("\n"):
-            insert_content += "\n"
-
-        try:
-            file_content = file_handler.read_file(file_path)
-            # Compute hash of file before modification
-            previous_hash = compute_hash(file_content)
-
-            lines = file_content.splitlines(keepends=True)
-
-            # Issue #232: Helper functions for blank line handling
-            def next_line_is_heading(lines_list: list, next_idx: int) -> bool:
-                """Check if the next line is a heading."""
-                if 0 <= next_idx < len(lines_list):
-                    next_line = lines_list[next_idx].lstrip()
-                    return next_line.startswith("#") or next_line.startswith("=")
-                return False
-
-            def ensure_trailing_blank_line(text: str) -> str:
-                """Ensure content ends with a blank line (two newlines)."""
-                if not text.endswith("\n\n"):
-                    if text.endswith("\n"):
-                        return text + "\n"
-                    return text + "\n\n"
-                return text
-
-            # Check if content starts with a heading
-            stripped = insert_content.lstrip()
-            starts_with_heading = stripped.startswith("#") or stripped.startswith("=")
-
-            if position == "before":
-                insert_line = start_line
-                # Issue #232: Add blank line before heading if needed
-                next_line_idx = start_line - 1  # 0-based index
-                if next_line_is_heading(lines, next_line_idx):
-                    insert_content = ensure_trailing_blank_line(insert_content)
-                new_lines = lines[: start_line - 1] + [insert_content] + lines[start_line - 1 :]
-            elif position == "after":
-                # Issue #229: Insert after the section AND all its children
-                after_line = _get_section_append_line(section, index, file_handler)
-                insert_line = after_line + 1
-                # Issue #232: Add blank line before heading if previous line not blank
-                if starts_with_heading and after_line > 0:
-                    prev_line = lines[after_line - 1] if after_line <= len(lines) else ""
-                    if prev_line.strip():
-                        insert_content = "\n" + insert_content
-                # Issue #244: Add blank line after content if next line is a heading
-                next_line_idx = after_line
-                if next_line_is_heading(lines, next_line_idx):
-                    insert_content = ensure_trailing_blank_line(insert_content)
-                new_lines = lines[:after_line] + [insert_content] + lines[after_line:]
-            else:  # append
-                # Issue #229: Append after all descendants
-                append_line = _get_section_append_line(section, index, file_handler)
-                insert_line = append_line
-                # Issue #232: Add blank line before heading if previous line not blank
-                if starts_with_heading and append_line > 0:
-                    prev_line = lines[append_line - 1] if append_line <= len(lines) else ""
-                    if prev_line.strip():
-                        insert_content = "\n" + insert_content
-                # Add blank line after content if next line is a heading
-                next_line_idx = append_line
-                if next_line_is_heading(lines, next_line_idx) and not starts_with_heading:
-                    insert_content = ensure_trailing_blank_line(insert_content)
-                new_lines = lines[: append_line - 1] + [insert_content] + lines[append_line - 1 :]
-
-            new_file_content = "".join(new_lines)
-            # Compute hash of file after modification
-            new_hash = compute_hash(new_file_content)
-
-            file_handler.write_file(file_path, new_file_content)
-
-            # Rebuild index to reflect file changes
+        refresh_before_write(path)
+        result = service_insert_content(
+            index=index,
+            file_handler=file_handler,
+            path=path,
+            position=position,
+            content=content,
+        )
+        # Rebuild index to reflect file changes if insert was successful
+        if result.get("success", False):
             rebuild_index()
-
-            return {
-                "success": True,
-                "inserted_at": {
-                    "file": str(file_path),
-                    "line": insert_line,
-                },
-                "previous_hash": previous_hash,
-                "new_hash": new_hash,
-            }
-        except (FileReadError, FileWriteError) as e:
-            return {"success": False, "error": f"Failed to insert content: {e}"}
+        return result
 
     @index_tool
     def get_metadata(path: str | None = None) -> dict:

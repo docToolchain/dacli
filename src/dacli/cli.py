@@ -27,13 +27,15 @@ import click
 
 from dacli import __version__
 from dacli.asciidoc_parser import AsciidocStructureParser
-from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
+from dacli.file_handler import FileReadError, FileSystemHandler
 from dacli.index_builder import build_index
 from dacli.markdown_parser import MarkdownStructureParser
 from dacli.services import (
-    compute_hash,
     get_project_metadata,
     get_section_metadata,
+)
+from dacli.services import (
+    insert_content as service_insert_content,
 )
 from dacli.services import (
     update_section as service_update_section,
@@ -41,8 +43,7 @@ from dacli.services import (
 from dacli.services import (
     validate_structure as service_validate_structure,
 )
-from dacli.services.content_service import _get_section_end_line
-from dacli.structure_index import Section, StructureIndex
+from dacli.structure_index import StructureIndex
 
 
 def _process_escape_sequences(content: str) -> str:
@@ -68,59 +69,6 @@ def _process_escape_sequences(content: str) -> str:
         .replace("\\r", "\r")
         .replace("\x00", "\\")  # Restore literal backslash
     )
-
-
-def _get_section_append_line(
-    section: Section,
-    index: StructureIndex,
-    file_handler: FileSystemHandler,
-) -> int:
-    """Get the line number where content should be appended (after all descendants).
-
-    For 'append' position, we need to find the end of the last descendant section,
-    not just the end of the section's own content.
-
-    Args:
-        section: The parent section to append to
-        index: Structure index for finding related sections
-        file_handler: File handler for reading files
-
-    Returns:
-        The line number where content should be inserted (1-based)
-    """
-    file_path = section.source_location.file
-    all_sections = index.get_sections_by_file(file_path)
-
-    # Find all descendants (sections whose path starts with parent path)
-    # Issue #197: Handle both ":" separator (doc:section) and "." (section.subsection)
-    parent_path = section.path
-    descendants = []
-    for s in all_sections:
-        # Skip the parent itself
-        if s.path == parent_path:
-            continue
-        # Check if this is a descendant
-        # Level 1 children use ":" separator (e.g., "doc:child")
-        # Nested children use "." separator (e.g., "doc:child.grandchild")
-        if parent_path == "":
-            # Root document - all sections are descendants
-            if s.path != "":
-                descendants.append(s)
-        elif s.path.startswith(parent_path + ":") or s.path.startswith(parent_path + "."):
-            descendants.append(s)
-
-    if not descendants:
-        # No children, use section's own end line
-        return _get_section_end_line(section, file_path, file_handler)
-
-    # Find the descendant with the highest end line
-    max_end_line = _get_section_end_line(section, file_path, file_handler)
-    for desc in descendants:
-        desc_end = _get_section_end_line(desc, file_path, file_handler)
-        if desc_end > max_end_line:
-            max_end_line = desc_end
-
-    return max_end_line
 
 
 # Exit codes as specified in 06_cli_specification.adoc
@@ -210,7 +158,7 @@ class AliasedGroup(click.Group):
                 suggestion = self._get_suggestion(cmd_name)
                 if suggestion:
                     raise click.UsageError(
-                        f"No such command '{cmd_name}'.\n\n" f"Did you mean: {suggestion}"
+                        f"No such command '{cmd_name}'.\n\nDid you mean: {suggestion}"
                     ) from e
             raise
 
@@ -786,102 +734,24 @@ def update(
 @pass_context
 def insert(ctx: CliContext, path: str, position: str, content: str):
     """Insert content relative to a section."""
-    normalized_path = path.lstrip("/")
-
-    section_obj = ctx.index.get_section(normalized_path)
-    if section_obj is None:
-        result = {"success": False, "error": f"Section '{normalized_path}' not found"}
-        click.echo(format_output(ctx, result))
-        sys.exit(EXIT_PATH_NOT_FOUND)
-
-    file_path = section_obj.source_location.file
-    start_line = section_obj.source_location.line
-    # Note: end_line is computed dynamically by _get_section_append_line for 'after'/'append'
-
-    # Process content: read from stdin if "-", otherwise process escape sequences
+    # CLI-specific: read from stdin if "-", otherwise process escape sequences
     if content == "-":
         insert_content = sys.stdin.read()
     else:
         insert_content = _process_escape_sequences(content)
-    if not insert_content.endswith("\n"):
-        insert_content += "\n"
 
-    try:
-        file_content = ctx.file_handler.read_file(file_path)
-        previous_hash = compute_hash(file_content)
-        lines = file_content.splitlines(keepends=True)
+    result = service_insert_content(
+        index=ctx.index,
+        file_handler=ctx.file_handler,
+        path=path,
+        position=position,
+        content=insert_content,
+    )
+    click.echo(format_output(ctx, result))
 
-        # Ensure blank line before headings when inserting after content
-        stripped_insert = insert_content.lstrip()
-        starts_with_heading = stripped_insert.startswith("#") or stripped_insert.startswith("=")
-
-        def next_line_is_heading(lines: list, next_idx: int) -> bool:
-            """Check if the line at next_idx starts with a heading marker."""
-            if next_idx < len(lines):
-                next_line = lines[next_idx].lstrip()
-                return next_line.startswith("#") or next_line.startswith("=")
-            return False
-
-        def ensure_trailing_blank_line(content: str) -> str:
-            """Ensure content ends with a blank line (two newlines)."""
-            if not content.endswith("\n\n"):
-                if content.endswith("\n"):
-                    return content + "\n"
-                return content + "\n\n"
-            return content
-
-        if position == "before":
-            insert_line = start_line
-            # Issue #216: Always add blank line before a heading
-            next_line_idx = start_line - 1  # 0-based index
-            if next_line_is_heading(lines, next_line_idx):
-                insert_content = ensure_trailing_blank_line(insert_content)
-            new_lines = lines[: start_line - 1] + [insert_content] + lines[start_line - 1 :]
-        elif position == "after":
-            # Issue #223: Insert after the section AND all its children
-            # Use _get_section_append_line to find the end of all descendants
-            after_line = _get_section_append_line(section_obj, ctx.index, ctx.file_handler)
-            insert_line = after_line + 1
-            # Add blank line before headings if previous line is not blank
-            if starts_with_heading and after_line > 0:
-                prev_line = lines[after_line - 1] if after_line <= len(lines) else ""
-                if prev_line.strip():
-                    insert_content = "\n" + insert_content
-            # Add blank line after content if next line is a heading
-            # 0-based index (after_line is 1-based, so lines[after_line] is the next line)
-            next_line_idx = after_line
-            if next_line_is_heading(lines, next_line_idx) and not starts_with_heading:
-                insert_content = ensure_trailing_blank_line(insert_content)
-            new_lines = lines[:after_line] + [insert_content] + lines[after_line:]
-        else:  # append - insert after all descendants
-            append_line = _get_section_append_line(section_obj, ctx.index, ctx.file_handler)
-            insert_line = append_line + 1
-            # Add blank line before headings if previous line is not blank
-            if starts_with_heading and append_line > 0:
-                prev_line = lines[append_line - 1] if append_line <= len(lines) else ""
-                if prev_line.strip():
-                    insert_content = "\n" + insert_content
-            # Add blank line after content if next line is a heading
-            next_line_idx = append_line  # 0-based index
-            if next_line_is_heading(lines, next_line_idx) and not starts_with_heading:
-                insert_content = ensure_trailing_blank_line(insert_content)
-            new_lines = lines[:append_line] + [insert_content] + lines[append_line:]
-
-        new_file_content = "".join(new_lines)
-        new_hash = compute_hash(new_file_content)
-
-        ctx.file_handler.write_file(file_path, new_file_content)
-
-        result = {
-            "success": True,
-            "inserted_at": {"file": str(file_path), "line": insert_line},
-            "previous_hash": previous_hash,
-            "new_hash": new_hash,
-        }
-        click.echo(format_output(ctx, result))
-    except (FileReadError, FileWriteError) as e:
-        result = {"success": False, "error": f"Failed to insert: {e}"}
-        click.echo(format_output(ctx, result))
+    if not result.get("success", False):
+        if "not found" in result.get("error", ""):
+            sys.exit(EXIT_PATH_NOT_FOUND)
         sys.exit(EXIT_WRITE_ERROR)
 
 

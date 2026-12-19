@@ -51,6 +51,11 @@ TABLE_DELIMITER_PATTERN = re.compile(r"^\|===$")
 IMAGE_PATTERN = re.compile(r"^image::(.+?)\[(.*)?\]$")
 ADMONITION_PATTERN = re.compile(r"^(NOTE|TIP|IMPORTANT|WARNING|CAUTION):\s*(.*)$")
 
+# Block metadata that belongs to the block below it (Issue #297):
+# block anchors ([[id]]), block attribute lines ([#id], [appendix], [source,python])
+# and block titles (.Title)
+BLOCK_METADATA_PATTERN = re.compile(r"^(\[.*\]|\.[^\s.].*)\s*$")
+
 # Conditional block patterns (Issue #14)
 # ifdef::attr[] or ifdef::attr[inline content]
 IFDEF_PATTERN = re.compile(r"^ifdef::([a-zA-Z0-9_-]+)\[(.*)\]$")
@@ -66,6 +71,21 @@ XREF_PATTERN = re.compile(r"<<([^,>]+)(?:,([^>]+))?>>", re.MULTILINE)
 UNORDERED_LIST_PATTERN = re.compile(r"^\*+\s+.+$")
 ORDERED_LIST_PATTERN = re.compile(r"^\.+\s+.+$")
 DESCRIPTION_LIST_PATTERN = re.compile(r"^.+::(\s+.+)?$")
+
+
+def is_block_metadata_line(line: str) -> bool:
+    """Check whether a line is block metadata that belongs to the block below it.
+
+    A block anchor, block attribute line or block title directly above a
+    heading is part of that heading, not of the section before it (Issue #297).
+
+    Args:
+        line: A single line of AsciiDoc source
+
+    Returns:
+        True for [[anchor]], [#id], [attribute,list] and .Title lines
+    """
+    return BLOCK_METADATA_PATTERN.match(line) is not None
 
 
 class CircularIncludeError(Exception):
@@ -664,7 +684,9 @@ class AsciidocStructureParser:
         """Compute end_line for all sections.
 
         For each section, end_line is set to the line before the next section
-        starts in the same file, or the last line of the file.
+        starts in the same file, or the last line of the file. Block metadata
+        directly above the next heading belongs to that heading and is left
+        out (Issue #297).
 
         Args:
             sections: List of parsed sections (modified in place)
@@ -685,9 +707,11 @@ class AsciidocStructureParser:
                 sections_by_file[file_path] = []
             sections_by_file[file_path].append(section)
 
-        # Count lines per file from expanded lines
+        # Count lines per file and keep the text of every line (Issue #297)
         lines_per_file: dict[Path, int] = {}
-        for _, source_file, line_num, _ in lines:
+        line_text: dict[tuple[Path, int], str] = {}
+        for text, source_file, line_num, _ in lines:
+            line_text[(source_file, line_num)] = text
             if source_file not in lines_per_file:
                 lines_per_file[source_file] = line_num
             else:
@@ -704,9 +728,14 @@ class AsciidocStructureParser:
             # Compute end_line for each section
             for i, section in enumerate(file_sections):
                 if i + 1 < len(file_sections):
-                    # Next section starts, our section ends one line before
-                    next_start = file_sections[i + 1].source_location.line
-                    section.source_location.end_line = next_start - 1
+                    # The section ends above the next heading and above the
+                    # block metadata that belongs to that heading (Issue #297)
+                    end_line = file_sections[i + 1].source_location.line - 1
+                    while end_line > section.source_location.line and is_block_metadata_line(
+                        line_text.get((file_path, end_line), "")
+                    ):
+                        end_line -= 1
+                    section.source_location.end_line = end_line
                 else:
                     # Last section in file, ends at file end
                     section.source_location.end_line = max_line

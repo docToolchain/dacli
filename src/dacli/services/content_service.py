@@ -1,4 +1,4 @@
-"""Content service for section updates.
+"""Content service for section updates and inserts.
 
 Provides shared logic for CLI and MCP content manipulation operations.
 """
@@ -6,8 +6,13 @@ Provides shared logic for CLI and MCP content manipulation operations.
 import hashlib
 from pathlib import Path
 
+from dacli.asciidoc_parser import is_block_metadata_line
 from dacli.file_handler import FileReadError, FileSystemHandler, FileWriteError
+from dacli.models import Section
 from dacli.structure_index import StructureIndex
+
+INSERT_POSITIONS = ("before", "after", "append")
+ASCIIDOC_SUFFIXES = (".adoc", ".asciidoc")
 
 
 def compute_hash(content: str) -> str:
@@ -104,7 +109,7 @@ def update_section(
         return {
             "success": False,
             "error": (
-                f"Hash conflict: expected '{expected_hash}', " f"but current is '{previous_hash}'"
+                f"Hash conflict: expected '{expected_hash}', but current is '{previous_hash}'"
             ),
             "current_hash": previous_hash,
         }
@@ -173,7 +178,7 @@ def update_section(
             return {
                 "success": False,
                 "error": (
-                    f"Cannot change heading level from {section.level} " f"to {new_level} {reason}"
+                    f"Cannot change heading level from {section.level} to {new_level} {reason}"
                 ),
             }
 
@@ -208,3 +213,155 @@ def update_section(
         }
     except FileWriteError as e:
         return {"success": False, "error": str(e)}
+
+
+def _get_subtree_end_line(
+    section: Section, index: StructureIndex, file_handler: FileSystemHandler
+) -> int:
+    """Get the last line of a section including all its descendants.
+
+    Issues #197, #223, #229: 'after' and 'append' insert below the last
+    descendant, not below the section's own content.
+
+    Args:
+        section: The section whose subtree is measured.
+        index: Structure index for finding the descendants.
+        file_handler: File system handler.
+
+    Returns:
+        The 1-based line number of the last line of the subtree.
+    """
+    file_path = section.source_location.file
+    end_line = _get_section_end_line(section, file_path, file_handler)
+
+    # Level 1 children use ":" (doc:child), nested children use "." (doc:child.grandchild)
+    prefixes = (section.path + ":", section.path + ".")
+    for other in index.get_sections_by_file(file_path):
+        if other.path.startswith(prefixes):
+            end_line = max(end_line, _get_section_end_line(other, file_path, file_handler))
+
+    return end_line
+
+
+def _get_block_start_line(section: Section, lines: list[str]) -> int:
+    """Get the first line of a section's heading block.
+
+    In AsciiDoc, block metadata directly above a heading ([[anchor]], [#id],
+    .Title) belongs to the heading. Content inserted 'before' the section has
+    to go above it (Issue #297).
+
+    Args:
+        section: The section to locate.
+        lines: All lines of the section's file.
+
+    Returns:
+        The 1-based line number where the heading block starts.
+    """
+    start_line = section.source_location.line
+    if section.source_location.file.suffix.lower() not in ASCIIDOC_SUFFIXES:
+        return start_line
+
+    while start_line > 1 and is_block_metadata_line(lines[start_line - 2].rstrip("\r\n")):
+        start_line -= 1
+    return start_line
+
+
+def _splice_block(lines: list[str], at: int, content: str) -> tuple[list[str], int]:
+    """Insert content into lines as a block of its own.
+
+    A blank line separates the content from a non-blank line before it and
+    from a non-blank line after it (Issues #297, #298). Blank lines at the
+    edges of the content are dropped, so exactly one blank line remains.
+
+    Args:
+        lines: File lines with line endings.
+        at: Index in lines before which the content is inserted.
+        content: The content to insert.
+
+    Returns:
+        Tuple of (new lines, 1-based line number of the first content line).
+    """
+    before, after = list(lines[:at]), lines[at:]
+    if before and not before[-1].endswith("\n"):
+        before[-1] += "\n"  # file ended without a newline
+
+    block = content.splitlines()
+    while block and not block[0].strip():
+        block.pop(0)
+    while block and not block[-1].strip():
+        block.pop()
+    if not block:
+        return before + ["\n"] + after, len(before) + 1
+
+    lead = ["\n"] if before and before[-1].strip() else []
+    trail = ["\n"] if after and after[0].strip() else []
+    inserted = [line + "\n" for line in block]
+
+    first_content_line = len(before) + len(lead) + 1
+    return before + lead + inserted + trail + after, first_content_line
+
+
+def insert_content(
+    index: StructureIndex,
+    file_handler: FileSystemHandler,
+    path: str,
+    position: str,
+    content: str,
+) -> dict:
+    """Insert content relative to a section.
+
+    Args:
+        index: The structure index.
+        file_handler: File system handler for I/O.
+        path: Hierarchical path to the reference section.
+        position: 'before' (above the section heading), 'after' or 'append'
+                  (below the section and all its child sections).
+        content: Content to insert.
+
+    Returns:
+        Dictionary with:
+        - success: True if the insert succeeded
+        - inserted_at: dict with file and line of the first inserted content line
+        - previous_hash: Hash of the file before the insert
+        - new_hash: Hash of the file after the insert
+
+        Or error dict if failed:
+        - success: False
+        - error: Error message
+    """
+    if position not in INSERT_POSITIONS:
+        return {
+            "success": False,
+            "error": f"Invalid position '{position}'. Use 'before', 'after', or 'append'.",
+        }
+
+    normalized_path = path.lstrip("/")
+    section = index.get_section(normalized_path)
+    if section is None:
+        return {"success": False, "error": f"Section '{normalized_path}' not found"}
+
+    file_path = section.source_location.file
+
+    try:
+        file_content = file_handler.read_file(file_path)
+        lines = file_content.splitlines(keepends=True)
+
+        if position == "before":
+            insert_index = _get_block_start_line(section, lines) - 1
+        else:
+            insert_index = _get_subtree_end_line(section, index, file_handler)
+        insert_index = min(insert_index, len(lines))
+
+        new_lines, first_content_line = _splice_block(lines, insert_index, content)
+        new_file_content = "".join(new_lines)
+
+        file_handler.write_file(file_path, new_file_content)
+    except (FileReadError, FileWriteError) as e:
+        return {"success": False, "error": f"Failed to insert content: {e}"}
+
+    return {
+        "success": True,
+        "inserted_at": {"file": str(file_path), "line": first_content_line},
+        "previous_hash": compute_hash(file_content),
+        "new_hash": compute_hash(new_file_content),
+    }
