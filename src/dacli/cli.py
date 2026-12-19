@@ -165,17 +165,16 @@ class GlobalOptionHintCommand(click.Command):
     def parse_args(self, ctx, args):
         try:
             return super().parse_args(ctx, args)
-        except click.UsageError as e:
-            error_msg = str(e)
-            if "No such option:" in error_msg:
-                for opt in GLOBAL_OPTIONS:
-                    if opt in error_msg:
-                        raise click.UsageError(
-                            f"No such option: {opt}\n\n"
-                            f"Hint: --format, --pretty, and --verbose are global options.\n"
-                            f"Place them before the command: "
-                            f"dacli {opt} ... {ctx.info_name} ..."
-                        ) from e
+        except click.NoSuchOption as e:
+            # Ask the exception, not its message: Click reworded the message in 8.5.
+            opt = e.option_name
+            if opt in GLOBAL_OPTIONS:
+                raise click.UsageError(
+                    f"No such option: {opt}\n\n"
+                    f"Hint: --format, --pretty, and --verbose are global options.\n"
+                    f"Place them before the command: "
+                    f"dacli {opt} ... {ctx.info_name} ..."
+                ) from e
             raise
 
 
