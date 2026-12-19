@@ -505,13 +505,14 @@ def insert_content(
     file_path = section.source_location.file
 
     try:
-        if expected_hash is not None:
-            current_hash = compute_section_hash(section, file_handler)
-            if expected_hash != current_hash:
-                return _hash_conflict(expected_hash, current_hash)
-
         file_content = file_handler.read_file(file_path)
         lines = file_content.splitlines(keepends=True)
+
+        # Check the hash on the lines that the insert goes into.
+        if expected_hash is not None:
+            current_hash = _hash_of_section_lines(section, lines)
+            if expected_hash != current_hash:
+                return _hash_conflict(expected_hash, current_hash)
 
         if position == "before":
             insert_index = _get_block_start_line(section, lines) - 1

@@ -192,6 +192,13 @@ class TestConditionalInAnIncludedFile:
             "== P\n\nnew p\n\nifdef::foo[]\n== Q\n\nnew q\n\nendif::[]\n"
         )
 
+    def test_new_hash_is_the_section_hash_when_the_content_adds_a_wrapped_heading(self, docs: Path):
+        """The file is parsed alone to compute new_hash; there the conditional is evaluated."""
+        result = update(docs, "doc:p", "new p\n\nifdef::bar[]\n=== Sub\n\nsub\nendif::[]")
+
+        section = build(docs).get_section("doc:p")
+        assert result["new_hash"] == read_section(section, FileSystemHandler())["hash"]
+
 
 class TestCommentNextToBlockMetadata:
     """Issue #297: a comment line above or below an anchor does not cut it off its heading."""

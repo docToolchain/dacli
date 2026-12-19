@@ -20,7 +20,7 @@ from dacli.file_handler import FileSystemHandler
 from dacli.index_builder import build_index
 from dacli.markdown_parser import MarkdownStructureParser
 from dacli.mcp_app import create_mcp_server
-from dacli.services import get_section_metadata, read_section
+from dacli.services import get_section_metadata, insert_content, read_section
 from dacli.structure_index import StructureIndex
 
 DOC = "= Doc\n\n== A\n\ntext a\n\n== B\n\ntext b\n"
@@ -166,6 +166,15 @@ class TestHashAndContentComeFromTheSameRead:
         assert handler.reads == 1
         assert result["content"] == "== A\n\ntext a\n"
         assert result["hash"] == read_section(index.get_section("doc:a"), handler)["hash"]
+
+    def test_insert_checks_the_hash_on_the_lines_it_writes(self, index: StructureIndex):
+        handler = CountingHandler()
+        expected = read_section(index.get_section("doc:a"), FileSystemHandler())["hash"]
+
+        result = insert_content(index, handler, "doc:a", "after", "new", expected_hash=expected)
+
+        assert result["success"] is True
+        assert handler.reads == 1
 
     def test_metadata_reads_through_the_given_handler(self, index: StructureIndex):
         handler = CountingHandler()
